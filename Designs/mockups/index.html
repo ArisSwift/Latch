@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Latch - Overhaul Mockups</title>
+<link rel="stylesheet" href="latch.css">
+</head>
+<body>
+<div class="board">
+  <p class="eyebrow">LATCH · OVERHAUL MOCKUPS</p>
+  <h1>One window. Three grids.<br>And a front door.</h1>
+  <p class="lede" style="max-width:640px">Your originals were three separate web pages with a top pill nav. This restructure puts everything in one app window for Rust plus GTK, like ArisOS: a left rail that never moves, and the main pane swaps between Secrets, Agents, and Settings. The login screen, which was missing, is drawn first because it is the front door.</p>
+  <div class="board-grid">
+    <a class="board-card" href="01-vault-login.html"><span class="pill pill-consumer" style="align-self:flex-start">New</span><h2>01 · Vault login</h2><p>The sealed screen inside the same app window. Master password, endpoint still live note, attempts left. Unlocking lands on Secrets.</p><span class="open">Open login →</span></a>
+    <a class="board-card" href="02-secrets.html"><span class="pill pill-consumer" style="align-self:flex-start">Grid cards</span><h2>02 · Secrets</h2><p>Three column card grid, quick serve curl strip on top, scope chips, reveal and copy per card, add card at the end of the grid.</p><span class="open">Open secrets →</span></a>
+    <a class="board-card" href="03-agents.html"><span class="pill pill-consumer" style="align-self:flex-start">Grid cards</span><h2>03 · Agents and tokens</h2><p>Two column token cards with scoped key chips, pause, rotate and copy. The serve log became compact rows under the grid.</p><span class="open">Open agents →</span></a>
+    <a class="board-card" href="04-settings.html"><span class="pill pill-consumer" style="align-self:flex-start">Grid cards</span><h2>04 · Settings and endpoint</h2><p>Endpoint and lock cards side by side, webhook alerts full width, kill switch isolated at the bottom in red.</p><span class="open">Open settings →</span></a>
+  </div>
+  <p class="meta" style="margin-top:20px">All four screens share latch.css. No CDN anywhere, so these files work inside a WebKit window with no internet. See README.md beside this page for what changed and how it maps to the Rust build.</p>
+</div>
+</body>
+</html>

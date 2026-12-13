@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Latch - Settings and Endpoint</title>
+<link rel="stylesheet" href="latch.css">
+</head>
+<body>
+<div class="window">
+  <div class="titlebar" aria-hidden="true"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span>Latch - personal vault</span></div>
+  <div class="shell">
+    <aside class="rail">
+      <div class="brand"><span class="brand-mark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="10.5" r="2.2" fill="currentColor"/><path d="M12 12.7V16.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span><span class="brand-text"><span class="brand-name">Latch</span><br><span class="brand-sub">personal vault</span></span></div>
+      <nav class="nav" aria-label="Vault sections">
+        <a href="02-secrets.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M11 12 20 3M17 6l3 3"/></svg><span class="label">Secrets</span></a>
+        <a href="03-agents.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4M8 13h.01M16 13h.01"/></svg><span class="label">Agents &amp; Tokens</span></a>
+        <a href="04-settings.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.07-.4.1-.8.1-1.2Z"/></svg><span class="label">Settings</span></a>
+      </nav>
+      <div class="rail-foot">
+        <div class="status-pill"><span class="status-dot"></span><span class="label">vault.local:8443</span><span class="ms label">14ms</span></div>
+        <a class="lock-btn" href="01-vault-login.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg><span class="label">Lock vault</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="toprow rise">
+        <div><p class="eyebrow">SETTINGS</p><h1>Local server and lock behavior.</h1><p class="lede">Tune where Latch listens on your machine, how fast it auto-seals, and where it pings you when an agent hits a secret.</p></div>
+        <button class="btn btn-primary" type="button" id="save-btn">Apply changes</button>
+      </div>
+
+      <div class="grid-2">
+        <section class="card rise" style="--d:70ms" aria-labelledby="endpoint-title">
+          <div class="card-head"><div><h2 class="card-title sans" id="endpoint-title">Local endpoint</h2><p class="card-sub">Bind address and port your apps and agents call.</p></div><span class="pill pill-active">Listening</span></div>
+          <div class="field-row">
+            <div class="field"><label for="cfg-host">Host</label><input class="mono" id="cfg-host" type="text" value="vault.local"></div>
+            <div class="field"><label for="cfg-port">Port</label><input class="mono" id="cfg-port" type="number" value="8443"></div>
+          </div>
+          <div class="toggle-row"><div><b>Local HTTPS (self-signed TLS)</b><span>Encrypts bearer headers on LAN</span></div><button type="button" class="switch" role="switch" aria-checked="true" aria-label="Local HTTPS"><span class="knob"></span></button></div>
+          <div class="card-foot"><span class="meta mono">PID 4821 · uptime 6d 14h</span><button class="btn btn-secondary btn-sm" type="button" id="restart-btn">Restart listener</button></div>
+        </section>
+
+        <section class="card rise" style="--d:130ms" aria-labelledby="lock-title">
+          <div class="card-head"><div><h2 class="card-title sans" id="lock-title">Master lock and auto-seal</h2><p class="card-sub">Control when the UI seals itself after inactivity.</p></div><span class="pill pill-consumer" id="lock-badge">Unlocked</span></div>
+          <div class="field"><label for="cfg-timeout">Auto-seal timeout</label><select id="cfg-timeout"><option>5 minutes</option><option selected>15 minutes</option><option>1 hour</option><option>Never (trusted workstation)</option></select></div>
+          <div class="toggle-row"><div><b>Auto-hide revealed keys</b><span>Re-mask values after 30 seconds</span></div><button type="button" class="switch" role="switch" aria-checked="true" aria-label="Auto-hide revealed keys"><span class="knob"></span></button></div>
+          <div class="card-foot"><span class="meta">Agents keep serving while UI is sealed</span><button class="btn btn-secondary btn-sm" type="button" id="seal-btn">Seal now</button></div>
+        </section>
+      </div>
+
+      <section class="card rise" style="--d:190ms" aria-labelledby="webhook-title">
+        <div class="card-head"><div><h2 class="card-title sans" id="webhook-title">Webhook alerts</h2><p class="card-sub">Send a lightweight JSON POST to ntfy, Discord, or Telegram whenever a key is rotated or blocked.</p></div><button class="btn btn-primary btn-sm" type="button" id="test-webhook">Send test ping</button></div>
+        <div class="field"><label for="cfg-webhook">Webhook URL</label><input class="mono" id="cfg-webhook" type="url" value="https://ntfy.sh/latch-personal-vault"></div>
+        <div class="chips" role="group" aria-label="Webhook events">
+          <button class="chip event-chip" type="button" aria-pressed="true">403 blocked hit</button>
+          <button class="chip event-chip" type="button" aria-pressed="true">Token rotated</button>
+          <button class="chip event-chip" type="button" aria-pressed="false">Every secret read</button>
+        </div>
+        <div class="serve-response" id="webhook-response"><span>200 OK · 38ms · {"event":"ping","vault":"latch"}</span><span class="meta">Delivered</span></div>
+      </section>
+
+      <section class="card card-danger rise" style="--d:250ms">
+        <div class="card-foot" style="margin-top:0">
+          <div><h2 class="card-title sans" style="color:var(--error)">Emergency kill switch</h2><p class="card-sub">Immediately pause every agent bearer token if a laptop or script is compromised.</p></div>
+          <button class="btn btn-danger" type="button" id="kill-btn">Pause all tokens</button>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<script>
+(function(){
+  var toast=document.getElementById('toast');
+  function showToast(m){toast.textContent=m;toast.classList.add('show');clearTimeout(window._t);window._t=setTimeout(function(){toast.classList.remove('show')},2200);}
+  document.querySelectorAll('.switch').forEach(function(sw){sw.addEventListener('click',function(){sw.setAttribute('aria-checked',sw.getAttribute('aria-checked')==='true'?'false':'true')});});
+  document.querySelectorAll('.event-chip').forEach(function(c){c.addEventListener('click',function(){c.setAttribute('aria-pressed',c.getAttribute('aria-pressed')==='true'?'false':'true')});});
+  document.getElementById('save-btn').addEventListener('click',function(){showToast('Applied settings to vault.local')});
+  document.getElementById('restart-btn').addEventListener('click',function(){showToast('Listener restarted on :'+document.getElementById('cfg-port').value)});
+  document.getElementById('test-webhook').addEventListener('click',function(){document.getElementById('webhook-response').classList.add('show');showToast('Test ping delivered')});
+  document.getElementById('kill-btn').addEventListener('click',function(){showToast('All agent tokens paused')});
+  var sealed=false;
+  document.getElementById('seal-btn').addEventListener('click',function(){
+    sealed=!sealed;
+    document.getElementById('lock-badge').textContent=sealed?'Sealed':'Unlocked';
+    this.textContent=sealed?'Unlock UI':'Seal now';
+    if(sealed){ location.href='01-vault-login.html'; }
+  });
+})();
+</script>
+</body>
+</html>

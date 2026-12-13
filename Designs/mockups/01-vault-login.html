@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Latch - Vault Login</title>
+<link rel="stylesheet" href="latch.css">
+</head>
+<body>
+<div class="window">
+  <div class="titlebar" aria-hidden="true"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span>Latch - personal vault</span></div>
+  <div class="shell">
+    <!-- Same rail as every screen, dimmed because the vault is sealed -->
+    <aside class="rail" aria-hidden="true" style="opacity:.45">
+      <div class="brand"><span class="brand-mark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="10.5" r="2.2" fill="currentColor"/><path d="M12 12.7V16.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span><span class="brand-text"><span class="brand-name">Latch</span><br><span class="brand-sub">personal vault</span></span></div>
+      <nav class="nav"><a href="02-secrets.html"><span class="label">Secrets</span></a><a href="03-agents.html"><span class="label">Agents &amp; Tokens</span></a><a href="04-settings.html"><span class="label">Settings</span></a></nav>
+      <div class="rail-foot"><div class="status-pill"><span class="status-dot"></span><span class="label">vault.local:8443</span><span class="ms label">14ms</span></div></div>
+    </aside>
+
+    <main class="sealed-wrap">
+      <section class="unlock-card rise" id="unlock-card" aria-labelledby="unlock-title">
+        <span class="brand-mark"><svg width="26" height="26" viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="10.5" r="2.2" fill="currentColor"/><path d="M12 12.7V16.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span>
+        <div>
+          <h1 id="unlock-title">Vault sealed</h1>
+          <p>Unlock to manage your secrets. Your apps and agents keep being served in the background.</p>
+        </div>
+        <form id="unlock-form" style="display:flex;flex-direction:column;gap:14px">
+          <div class="field">
+            <label for="master-password">Master password</label>
+            <input id="master-password" type="password" autocomplete="current-password" placeholder="Your master password" autofocus>
+          </div>
+          <p class="err" id="unlock-error" role="alert">That did not unlock it. Check the password and try again.</p>
+          <button class="btn btn-primary" type="submit" style="width:100%">Unlock vault</button>
+        </form>
+        <div class="unlock-note">
+          <span class="status-dot" style="margin-top:5px"></span>
+          <span><b>Endpoint still live</b> at vault.local:8443. Agents can still fetch keys while this screen is sealed. Auto-seal is set to 15 minutes.</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <span class="meta">3 attempts left before a wait</span>
+          <a href="04-settings.html" class="meta" style="color:var(--primary)">Forgot it? Use your recovery phrase</a>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+<p style="text-align:center;color:var(--muted);font-size:13px">Mockup only. Any password of 4+ characters unlocks in this demo and takes you to the secrets grid.</p>
+<script>
+(function(){
+  var form=document.getElementById('unlock-form'), pw=document.getElementById('master-password'),
+      err=document.getElementById('unlock-error'), card=document.getElementById('unlock-card');
+  form.addEventListener('submit',function(e){
+    e.preventDefault();
+    if(pw.value.trim().length>=4){ location.href='02-secrets.html'; return; }
+    err.classList.add('show'); card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+    pw.select();
+  });
+})();
+</script>
+</body>
+</html>
