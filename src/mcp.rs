@@ -10,6 +10,37 @@ fn tool_text(text: String, is_error: bool) -> Value {
     })
 }
 
+fn valid_env_var(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn default_env_var(secret_name: &str) -> String {
+    let cleaned: String = secret_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_ascii_uppercase() } else { '_' })
+        .collect();
+    if cleaned.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+        format!("_{cleaned}")
+    } else if cleaned.is_empty() {
+        "LATCH_SECRET".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn redact(text: &str, secret: &str, secret_name: &str) -> String {
+    if secret.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(secret, &format!("[secret:{secret_name}]"))
+    }
+}
+
 struct McpClient {
     // re-read on every call so a token rotation in Latch takes effect in this
     // already-running session without restarting the agent client
@@ -61,18 +92,83 @@ impl McpClient {
                     "inputSchema": {"type": "object", "properties": {}}
                 },
                 {
-                    "name": "get_secret",
-                    "description": "Fetch one secret value by name. Only works for secrets this agent is allowed to read. The result is a JSON object with key and value fields.",
+                    "name": "run_with_secret",
+                    "description": "Run a command with one secret injected into an environment variable. The secret value is never returned to the agent; if the command prints it, the value is redacted from the output. Use this whenever a task needs a key, instead of asking for the value itself.",
                     "inputSchema": {
                         "type": "object",
                         "properties": {
-                            "name": {"type": "string", "description": "Secret name, exactly as shown by list_secrets"}
+                            "name": {"type": "string", "description": "Secret name, exactly as shown by list_secrets"},
+                            "command": {"type": "array", "items": {"type": "string"}, "description": "Command argv, for example [\"python3\", \"script.py\"] or [\"sh\", \"-c\", \"curl -H X-Key: $OPENAI_API_KEY ...\"]"},
+                            "env_var": {"type": "string", "description": "Environment variable to fill, defaults to the secret name"}
                         },
-                        "required": ["name"]
+                        "required": ["name", "command"]
                     }
                 }
             ]
         })
+    }
+
+    fn fetch_secret_value(&self, secret_name: &str) -> Result<String, String> {
+        let encoded = secret_name.replace('%', "%25").replace(' ', "%20").replace('#', "%23");
+        let body = self.call(&format!("/{encoded}"))?;
+        let parsed: Value = serde_json::from_str(&body).map_err(|_| "latch returned an unreadable response".to_string())?;
+        parsed
+            .get("value")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| "latch response had no value".to_string())
+    }
+
+    fn run_with_secret(&self, args: &Value) -> Value {
+        let secret_name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if secret_name.is_empty() {
+            return tool_text(json!({"error": "name argument required"}).to_string(), true);
+        }
+        let command: Vec<String> = args
+            .get("command")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        if command.is_empty() {
+            return tool_text(json!({"error": "command argument required as an argv array"}).to_string(), true);
+        }
+        let env_var = args
+            .get("env_var")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| default_env_var(secret_name));
+        if !valid_env_var(&env_var) {
+            return tool_text(json!({"error": format!("invalid env_var '{env_var}'")}).to_string(), true);
+        }
+
+        let secret = match self.fetch_secret_value(secret_name) {
+            Ok(v) => v,
+            Err(e) => return tool_text(json!({"error": e}).to_string(), true),
+        };
+
+        let output = std::process::Command::new(&command[0])
+            .args(&command[1..])
+            .env(&env_var, &secret)
+            .output();
+        let output = match output {
+            Ok(o) => o,
+            Err(e) => {
+                return tool_text(
+                    json!({"error": format!("could not run command: {e}")}).to_string(),
+                    true,
+                )
+            }
+        };
+        let exit_code = output.status.code();
+        let result = json!({
+            "secret": secret_name,
+            "env_var": env_var,
+            "exit_code": exit_code,
+            "stdout": redact(&String::from_utf8_lossy(&output.stdout), &secret, secret_name),
+            "stderr": redact(&String::from_utf8_lossy(&output.stderr), &secret, secret_name),
+        });
+        tool_text(result.to_string(), exit_code != Some(0))
     }
 
     fn tools_call(&self, params: &Value) -> Value {
@@ -83,17 +179,11 @@ impl McpClient {
                 Ok(body) => tool_text(body, false),
                 Err(e) => tool_text(json!({"error": e}).to_string(), true),
             },
-            "get_secret" => {
-                let secret = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                if secret.is_empty() {
-                    return tool_text(json!({"error": "name argument required"}).to_string(), true);
-                }
-                let encoded = secret.replace('%', "%25").replace(' ', "%20").replace('#', "%23");
-                match self.call(&format!("/{encoded}")) {
-                    Ok(body) => tool_text(body, false),
-                    Err(e) => tool_text(json!({"error": e}).to_string(), true),
-                }
-            }
+            "run_with_secret" => self.run_with_secret(&args),
+            "get_secret" => tool_text(
+                json!({"error": "get_secret is disabled because secret values must never enter the agent's context. Use run_with_secret instead: it injects the value into the command environment and returns only redacted output."}).to_string(),
+                true,
+            ),
             _ => tool_text(json!({"error": format!("unknown tool {name}")}).to_string(), true),
         }
     }
@@ -131,7 +221,7 @@ pub fn run_stdio(agent: String) -> i32 {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "latch", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Latch is Aris's personal secret vault. Use list_secrets to see which secret names this agent may read, then get_secret with an exact name to fetch a value. Secret values are sensitive: use them only for the task at hand and never repeat them back in chat."
+                "instructions": "Latch is Aris's personal secret vault. Use list_secrets to see which secret names this agent may read, then run_with_secret with an exact name and a command argv to use a key without ever seeing its value. The value is injected only into that command's environment and is redacted from all output. Never ask for a secret value itself."
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(client.tools_list()),

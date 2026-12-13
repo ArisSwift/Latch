@@ -11,14 +11,20 @@ live in `Designs/mockups/`.
    tray icon, or run `latch`, to open the window.
 2. First open asks you to create a master password (8+ characters). This is the
    vault password. Pick a real one you will remember, there is no recovery.
-3. Add your secrets on the Secrets screen.
-4. Create an agent on the Agents screen (name it, tick which secrets it may
-   read), then use its Connect button and pick your client (OpenCode or
-   Claude). Latch writes the client config for you and stores the agent token
-   in a private file only the built-in helper program reads. The token never
-   sits in the client config and never passes through chat.
+3. Create an agent on the Agents screen first (name it, tick whichever secrets
+   it may read now, or leave them all unticked and allow keys later).
+4. Add your secrets on the Secrets screen whenever you are ready, and allow
+   them to the agent from its Edit button. Then use the agent's Connect button
+   and pick your client (OpenCode or Claude). Latch writes the client config
+   for you and stores the agent token in a private file only the built-in
+   helper program reads. The token never sits in the client config and never
+   passes through chat.
 5. Restart your agent client session so it picks up the new MCP server. The
-   agent then has exactly two tools: `list_secrets` and `get_secret`.
+   agent then has exactly two tools: `list_secrets` (names only) and
+   `run_with_secret`, which runs a command with the key injected into its
+   environment. Secret values are never returned to the agent, so they never
+   enter its chat, thoughts, or session history. There is deliberately no
+   tool that hands a value to the model.
 
 ## How it runs
 
