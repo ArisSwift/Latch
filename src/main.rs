@@ -360,6 +360,37 @@ fn cli_agent_action(core: &Core, args: &[String], action: &str) -> i32 {
     }
 }
 
+fn cli_agent_token(core: &Core, args: &[String]) -> i32 {
+    let agent_name = match args.get(2) {
+        Some(n) => n.clone(),
+        None => {
+            eprintln!("usage: latch agent token NAME");
+            return 1;
+        }
+    };
+    core.force_unlock_ui_for_cli();
+    let state = core.snapshot();
+    let id = state
+        .get("agents")
+        .and_then(|a| a.as_array())
+        .and_then(|list| list.iter().find(|a| a.get("name").and_then(|n| n.as_str()) == Some(agent_name.as_str())))
+        .and_then(|a| a.get("id").and_then(|i| i.as_str()).map(|s| s.to_string()));
+    let Some(id) = id else {
+        eprintln!("latch agent token: no agent named {agent_name}");
+        return 1;
+    };
+    match core.reveal_token(&id) {
+        Ok(v) => {
+            println!("{}", v.get("token").and_then(|t| t.as_str()).unwrap_or(""));
+            0
+        }
+        Err(e) => {
+            eprintln!("latch agent token: {e}");
+            1
+        }
+    }
+}
+
 fn cli_connect(core: &Core, args: &[String]) -> i32 {
     let agent_name = arg_value(args, "--agent").unwrap_or_default();
     let client = arg_value(args, "--client").unwrap_or_else(|| "OpenCode".to_string());
@@ -505,6 +536,9 @@ fn main() {
         }
         "agent" if args.get(1).map(|s| s.as_str()) == Some("create") => {
             std::process::exit(cli_agent_create(&core, &args))
+        }
+        "agent" if args.get(1).map(|s| s.as_str()) == Some("token") => {
+            std::process::exit(cli_agent_token(&core, &args))
         }
         "agent" if matches!(args.get(1).map(|s| s.as_str()), Some("pause") | Some("resume") | Some("rotate")) => {
             let action = args[1].clone();

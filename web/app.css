@@ -195,6 +195,6 @@ body{display:flex;flex-direction:column}
 .titlebar-actions{margin-left:auto;display:flex;gap:6px;app-region:no-drag;-webkit-app-region:no-drag}
 .titlebar-btn{width:30px;height:24px;border-radius:6px;border:1px solid var(--line);background:var(--high);color:var(--text);font-size:14px;line-height:1;padding:0}
 .titlebar-btn:hover{background:var(--highest)}
-.shell{flex:1;min-height:0}
+.shell{flex:1;min-height:0;grid-template-rows:minmax(0,1fr)}
 .main{overflow-y:auto;min-height:0}
 .rail{min-height:0}

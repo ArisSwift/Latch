@@ -842,6 +842,26 @@ impl Core {
         Ok(self.snapshot())
     }
 
+    pub fn reveal_token(&self, id: &str) -> Result<Value, String> {
+        self.require_unlocked()?;
+        let name = {
+            let inner = self.inner.lock().unwrap();
+            let data = inner.data.as_ref().ok_or("locked")?;
+            data.agents
+                .iter()
+                .find(|a| a.id == id)
+                .map(|a| a.name.clone())
+                .ok_or_else(|| "no such agent".to_string())?
+        };
+        let token = fs::read_to_string(credential_path(&self.dir, &name))
+            .map(|t| t.trim().to_string())
+            .map_err(|_| "token credential file missing; rotate this agent to issue a new one".to_string())?;
+        if token.is_empty() {
+            return Err("token credential file missing; rotate this agent to issue a new one".to_string());
+        }
+        Ok(json!({"id": id, "token": token}))
+    }
+
     pub fn connect_agent(&self, id: &str, client: &str) -> Result<Value, String> {
         self.require_unlocked()?;
         let (name, had_credential) = {
@@ -1217,6 +1237,7 @@ impl Core {
                 self.edit_agent(&get_str("id"), &get_str("name"), &get_str("role"), scopes)
             }
             "agentAction" => self.agent_action(&get_str("id"), &get_str("action")),
+            "revealToken" => self.reveal_token(&get_str("id")),
             "connectAgent" => self.connect_agent(&get_str("id"), &get_str("client")),
             "saveSettings" => self.save_settings(payload),
             "restartListener" => Ok(json!({"ok": true, "port": self.port()})),

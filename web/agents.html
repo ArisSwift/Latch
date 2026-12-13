@@ -127,6 +127,7 @@
 <script>
 (function(){
   var state=null,status='all',query='',toast=document.getElementById('toast'),grid=document.getElementById('agents-grid'),empty=document.getElementById('empty-state');
+  var revealedTokens={}, revealTimers={};
   var modalBackdrop=document.getElementById('agent-modal-backdrop'), modalForm=document.getElementById('agent-modal-form'), editingId=null;
   function esc(s){return window.latchEscapeHtml(s);}
   function showToast(m){toast.textContent=m;toast.classList.add('show');clearTimeout(window._t);window._t=setTimeout(function(){toast.classList.remove('show')},2000);}
@@ -186,9 +187,11 @@
       card.className='card rise'; card.style.setProperty('--d',(110+i*55)+'ms');
       var scopes=(a.scopes||[]).map(function(s){return '<span class="pill pill-scope">'+esc(s)+'</span>'}).join('');
       card.innerHTML='<div class="card-head"><div><h3 class="card-title sans">'+esc(a.name)+' <span class="pill '+(active?'pill-active':'pill-paused')+'">'+esc(active?'Active':'Paused')+'</span></h3><p class="card-sub">'+esc(a.role||'')+'</p></div><span class="hits">'+esc(a.callsToday==null?0:a.callsToday)+' calls</span></div>'
-        +'<div class="value-box">token fingerprint '+esc(a.fingerprint||'')+'</div>'
+        +'<div class="value-box'+(revealedTokens[a.id]?' revealed':'')+'">'+(revealedTokens[a.id]?esc(revealedTokens[a.id]):('token fingerprint '+esc(a.fingerprint||'')))+'</div>'
         +'<div class="pill-row">'+scopes+'</div>'
         +'<div class="card-foot"><span class="meta">Last seen '+esc(a.lastSeen||'')+'</span><div class="actions">'
+        +'<button class="btn btn-secondary btn-sm" type="button" data-a="reveal-token" data-id="'+esc(a.id)+'">'+(revealedTokens[a.id]?'Hide':'Reveal')+'</button>'
+        +'<button class="btn btn-secondary btn-sm" type="button" data-a="copy-token" data-id="'+esc(a.id)+'">Copy token</button>'
         +'<button class="btn btn-secondary btn-sm" type="button" data-a="edit" data-id="'+esc(a.id)+'">Edit</button>'
         +'<button class="btn btn-secondary btn-sm" type="button" data-a="connect" data-id="'+esc(a.id)+'">Connect</button>'
         +'<button class="btn btn-secondary btn-sm" type="button" data-a="toggle" data-id="'+esc(a.id)+'">'+(active?'Pause':'Resume')+'</button>'
@@ -212,12 +215,19 @@
       document.getElementById('connect-btn').focus();
       showToast('Ready to connect '+a.name+' above');
     }
+    else if(b.dataset.a==='reveal-token'){
+      if(revealedTokens[id]){delete revealedTokens[id]; clearTimeout(revealTimers[id]); render();}
+      else window.latchCall('revealToken',{id:a.id}).then(function(r){revealedTokens[id]=String(r.token||''); render(); revealTimers[id]=setTimeout(function(){delete revealedTokens[id]; render();},30000);}).catch(function(err){showToast(errText(err,'Could not reveal token for '+a.name));});
+    }
+    else if(b.dataset.a==='copy-token'){
+      window.latchCall('revealToken',{id:a.id}).then(function(r){if(navigator.clipboard)navigator.clipboard.writeText(String(r.token||'')).catch(function(){}); showToast('Copied token for '+a.name);}).catch(function(err){showToast(errText(err,'Could not copy token for '+a.name));});
+    }
     else if(b.dataset.a==='toggle'){
       var action=activeAction(a);
       window.latchCall('agentAction',{id:a.id,action:action}).then(function(next){applyState(next);showToast(a.name+' is now '+(action==='pause'?'paused':'active'));}).catch(function(err){showToast(errText(err,'Could not update '+a.name));});
     }
     else if(b.dataset.a==='rotate'){
-      window.latchCall('agentAction',{id:a.id,action:'rotate'}).then(function(next){applyState(next);showToast('Rotated token for '+a.name);}).catch(function(err){showToast(errText(err,'Could not rotate '+a.name));});
+      window.latchCall('agentAction',{id:a.id,action:'rotate'}).then(function(next){delete revealedTokens[id]; applyState(next);showToast('Rotated token for '+a.name);}).catch(function(err){showToast(errText(err,'Could not rotate '+a.name));});
     }
   });
   function activeAction(a){return a.status==='active'?'pause':'resume';}
