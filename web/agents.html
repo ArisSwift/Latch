@@ -57,7 +57,7 @@
           </div>
           <div class="field">
             <label for="connect-client">Client</label>
-            <select id="connect-client" data-latch-select
+            <select id="connect-client" data-latch-select>
               <option selected>OpenCode</option>
               <option>Claude</option>
               <option>Other MCP client</option>
@@ -65,7 +65,7 @@
           </div>
         </div>
         <div class="card-foot" style="margin-top:0">
-          <span class="meta">Token stays in a private store only the helper reads at startup</span>
+          <span class="meta">Token stays in a private store the helper re-reads on every call, so rotation bites instantly</span>
           <button class="btn btn-primary btn-sm" type="button" id="connect-btn">Connect and write config</button>
         </div>
         <div id="connect-result" hidden>

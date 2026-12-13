@@ -11,12 +11,21 @@ fn tool_text(text: String, is_error: bool) -> Value {
 }
 
 struct McpClient {
-    token: String,
+    // re-read on every call so a token rotation in Latch takes effect in this
+    // already-running session without restarting the agent client
+    credential_path: std::path::PathBuf,
     port: u16,
 }
 
 impl McpClient {
+    fn token(&self) -> Result<String, String> {
+        std::fs::read_to_string(&self.credential_path)
+            .map(|t| t.trim().to_string())
+            .map_err(|_| "latch credential missing; reconnect this agent in Latch".to_string())
+    }
+
     fn call(&self, path: &str) -> Result<String, String> {
+        let token = self.token()?;
         let url = format!("http://127.0.0.1:{}/v1/secrets{}", self.port, path);
         let agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
@@ -25,7 +34,7 @@ impl McpClient {
         );
         let resp = agent
             .get(&url)
-            .header("Authorization", format!("Bearer {}", self.token))
+            .header("Authorization", format!("Bearer {}", token))
             .call();
         match resp {
             Ok(mut r) => {
@@ -93,14 +102,11 @@ impl McpClient {
 pub fn run_stdio(agent: String) -> i32 {
     let dir = data_dir();
     let cred_path = credential_path(&dir, &agent);
-    let token = match std::fs::read_to_string(&cred_path) {
-        Ok(t) => t.trim().to_string(),
-        Err(_) => {
-            eprintln!("latch-mcp: no credential for agent '{agent}' at {}. Connect the agent in Latch first.", cred_path.display());
-            return 1;
-        }
-    };
-    let client = McpClient { token, port: read_port(&dir) };
+    if std::fs::read_to_string(&cred_path).is_err() {
+        eprintln!("latch-mcp: no credential for agent '{agent}' at {}. Connect the agent in Latch first.", cred_path.display());
+        return 1;
+    }
+    let client = McpClient { credential_path: cred_path, port: read_port(&dir) };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
