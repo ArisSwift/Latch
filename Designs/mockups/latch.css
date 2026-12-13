@@ -167,3 +167,8 @@ h1{font-family:var(--font-head);font-size:30px;line-height:1.15;margin:4px 0 6px
 .toast{position:fixed;right:20px;bottom:20px;background:var(--text);color:var(--bg);border-radius:8px;padding:10px 16px;font-weight:700;display:none;z-index:50}
 .toast.show{display:block}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+/* Modal: create and edit agent, centred over a dimmed backdrop */
+.modal-backdrop{position:fixed;inset:0;background:rgba(10,15,18,.78);display:flex;align-items:center;justify-content:center;padding:20px;z-index:60}
+.modal-card{width:min(640px,100%);max-height:calc(100vh - 40px);overflow-y:auto}
+.pick{cursor:pointer}
+.pick input{accent-color:var(--primary-strong)}
