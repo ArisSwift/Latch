@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Latch - Agents and Tokens</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="window">
+  <div class="titlebar" aria-hidden="true"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span>Latch - personal vault</span></div>
+  <div class="shell">
+    <aside class="rail">
+      <div class="brand"><span class="brand-mark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="10.5" r="2.2" fill="currentColor"/><path d="M12 12.7V16.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span><span class="brand-text"><span class="brand-name">Latch</span><br><span class="brand-sub">personal vault</span></span></div>
+      <nav class="nav" aria-label="Vault sections">
+        <a href="secrets.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M11 12 20 3M17 6l3 3"/></svg><span class="label">Secrets</span></a>
+        <a href="agents.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4M8 13h.01M16 13h.01"/></svg><span class="label">Agents &amp; Tokens</span></a>
+        <a href="settings.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0 2-1.2l-2.4-1-2 3.4 2 1.6A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.07-.4.1-.8.1-1.2Z"/></svg><span class="label">Settings</span></a>
+      </nav>
+      <div class="rail-foot">
+        <div class="status-pill"><span class="status-dot"></span><span class="label" id="pill-label">vault.local:8443</span><span class="ms label"></span></div>
+        <a class="lock-btn" href="login.html" id="lock-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg><span class="label">Lock vault</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="toprow rise">
+        <div><p class="eyebrow">AGENTS &amp; TOKENS</p><h1>Control which agents read your keys.</h1><p class="lede">Each app or agent gets its own scoped bearer token. Rotate or pause access in one click without touching your code.</p></div>
+        <div class="stats">
+          <div class="stat"><b id="stat-active">0</b><span>Active tokens</span></div><div class="stat-div"></div>
+          <div class="stat"><b id="stat-calls">0</b><span>Calls today</span></div>
+          <button class="btn btn-primary" type="button" id="open-create-btn">+ Create Agent</button>
+        </div>
+      </div>
+
+      <div class="filterrow rise" style="--d:60ms">
+        <label class="search"><span class="sr-only">Filter agents or tokens</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><input id="agent-search" type="search" placeholder="Filter agents or scoped keys..."></label>
+        <div class="chips" role="group" aria-label="Filter by token status">
+          <button class="chip status-tab" type="button" data-status="all" aria-pressed="true">All</button>
+          <button class="chip status-tab" type="button" data-status="active" aria-pressed="false">Active</button>
+          <button class="chip status-tab" type="button" data-status="paused" aria-pressed="false">Paused</button>
+        </div>
+      </div>
+
+      <section class="card rise" style="--d:110ms" id="connect-card" aria-labelledby="connect-title">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title sans" id="connect-title">Connect an agent in one click</h2>
+            <p class="card-sub">Latch writes the client config for you. The token never sits in that config, a small helper program presents it instead, so there is nothing secret for the agent to read out loud by accident.</p>
+          </div>
+          <span class="pill pill-active">No token in config</span>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="connect-agent">Agent</label>
+            <select id="connect-agent"></select>
+          </div>
+          <div class="field">
+            <label for="connect-client">Client</label>
+            <select id="connect-client">
+              <option selected>OpenCode</option>
+              <option>Claude</option>
+              <option>Other MCP client</option>
+            </select>
+          </div>
+        </div>
+        <div class="card-foot" style="margin-top:0">
+          <span class="meta">Token stays in a private store only the helper reads at startup</span>
+          <button class="btn btn-primary btn-sm" type="button" id="connect-btn">Connect and write config</button>
+        </div>
+        <div id="connect-result" hidden>
+          <div class="value-box" id="connect-snippet" style="color:var(--text);white-space:pre-wrap"></div>
+          <div class="card-foot" style="margin-top:10px">
+            <span class="meta" id="connect-note"></span>
+            <button class="btn btn-secondary btn-sm" type="button" id="copy-connect">Copy config snippet</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="grid-2" id="agents-grid" aria-label="Agent bearer tokens"></section>
+      <div class="card" id="empty-state" hidden style="align-items:center;text-align:center"><b>No agents match that filter</b><span class="meta">Try another agent name or clear your status filter.</span></div>
+
+      <section class="log-card rise" style="--d:220ms" aria-label="Recent serve log">
+        <div class="log-head"><h2>Recent serve log</h2><span class="meta">Last 24 hours</span></div>
+        <div id="serve-log"></div>
+      </section>
+    </main>
+  </div>
+</div>
+<!-- Agent modal: one dialog for creating an agent and for editing its keys -->
+<div class="modal-backdrop" id="agent-modal-backdrop" hidden>
+  <section class="card modal-card" role="dialog" aria-modal="true" aria-labelledby="agent-modal-title">
+    <form id="agent-modal-form" style="display:flex;flex-direction:column;gap:16px">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title sans" id="agent-modal-title">Create a new agent</h2>
+          <p class="card-sub" id="agent-modal-sub">Give it a name and pick exactly which secrets it may read. It gets its own token, created by Latch, and you connect it with the panel above.</p>
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="new-agent-name">Agent name</label>
+          <input id="new-agent-name" type="text" required placeholder="ethel" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="new-agent-role">What is it for</label>
+          <input id="new-agent-role" type="text" placeholder="My coding assistant" autocomplete="off">
+        </div>
+      </div>
+      <fieldset style="border:none;margin:0;padding:0">
+        <legend class="meta" style="font-weight:700;margin-bottom:8px">Secrets this agent may read</legend>
+        <div class="pill-row" id="agent-secret-picks"></div>
+        <p class="meta" style="margin:8px 0 0">New keys you add in Secrets appear here automatically, so you can allow an existing agent to read them any time.</p>
+      </fieldset>
+      <div class="card-foot" style="margin-top:0">
+        <span class="meta">Real build: token is created here and stored by the helper, never shown in chat</span>
+        <span class="actions">
+          <button class="btn btn-secondary btn-sm" type="button" id="cancel-agent-btn">Cancel</button>
+          <button class="btn btn-primary btn-sm" type="submit" id="agent-modal-submit">Create agent</button>
+        </span>
+      </div>
+    </form>
+  </section>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<script src="app.js"></script>
+<script>
+(function(){
+  var state=null,status='all',query='',toast=document.getElementById('toast'),grid=document.getElementById('agents-grid'),empty=document.getElementById('empty-state');
+  var modalBackdrop=document.getElementById('agent-modal-backdrop'), modalForm=document.getElementById('agent-modal-form'), editingId=null;
+  function esc(s){return window.latchEscapeHtml(s);}
+  function showToast(m){toast.textContent=m;toast.classList.add('show');clearTimeout(window._t);window._t=setTimeout(function(){toast.classList.remove('show')},2000);}
+  function errText(e,fallback){return e&&e.error?String(e.error):fallback;}
+  function agents(){return (state&&state.agents)||[];}
+  function updateChrome(){
+    if(!state)return;
+    var port=state.port||(state.settings&&state.settings.port)||8443;
+    var pill=document.getElementById('pill-label'); if(pill)pill.textContent='vault.local:'+port;
+  }
+  function rebuildConnectSelect(selectId){
+    var sel=document.getElementById('connect-agent');
+    var prev=selectId||sel.value;
+    sel.innerHTML='';
+    agents().forEach(function(a){
+      var opt=document.createElement('option'); opt.value=String(a.id); opt.textContent=String(a.name||a.id); sel.appendChild(opt);
+    });
+    if(prev && agents().some(function(a){return String(a.id)===String(prev)}))sel.value=String(prev);
+  }
+  function renderLog(){
+    var wrap=document.getElementById('serve-log');
+    var rows=(state&&state.log)||[];
+    if(!rows.length){
+      wrap.innerHTML='<div class="log-row"><span class="dim" colspan="5">No serves logged yet</span></div>';
+      return;
+    }
+    wrap.innerHTML=rows.map(function(r){
+      var ok=String(r.status||'').indexOf('200')===0;
+      return '<div class="log-row"><span>'+esc(r.agent||'')+'</span><span class="mono">'+esc(r.secret||'')+'</span><span class="'+(ok?'ok':'blocked')+'">'+esc(r.status||'')+'</span><span class="dim">'+esc(r.ms==null?'':String(r.ms)+'ms')+'</span><span class="dim">'+esc(r.when||'')+'</span></div>';
+    }).join('');
+  }
+  function render(){
+    var listAll=agents();
+    document.getElementById('stat-active').textContent=listAll.filter(function(a){return a.status==='active'}).length;
+    document.getElementById('stat-calls').textContent=listAll.reduce(function(sum,a){return sum+(Number(a.callsToday)||0)},0);
+    updateChrome();
+    var list=listAll.filter(function(a){
+      var okS=status==='all'||a.status===status;
+      var q=query.trim().toLowerCase();
+      var okQ=!q||String(a.name||'').toLowerCase().indexOf(q)>-1||(a.scopes||[]).join(' ').toLowerCase().indexOf(q)>-1||String(a.role||'').toLowerCase().indexOf(q)>-1;
+      return okS&&okQ;
+    });
+    grid.innerHTML=''; empty.hidden=list.length>0;
+    list.forEach(function(a,i){
+      var active=a.status==='active',card=document.createElement('article');
+      card.className='card rise'; card.style.setProperty('--d',(110+i*55)+'ms');
+      var scopes=(a.scopes||[]).map(function(s){return '<span class="pill pill-scope">'+esc(s)+'</span>'}).join('');
+      card.innerHTML='<div class="card-head"><div><h3 class="card-title sans">'+esc(a.name)+' <span class="pill '+(active?'pill-active':'pill-paused')+'">'+esc(active?'Active':'Paused')+'</span></h3><p class="card-sub">'+esc(a.role||'')+'</p></div><span class="hits">'+esc(a.callsToday==null?0:a.callsToday)+' calls</span></div>'
+        +'<div class="value-box">token fingerprint '+esc(a.fingerprint||'')+'</div>'
+        +'<div class="pill-row">'+scopes+'</div>'
+        +'<div class="card-foot"><span class="meta">Last seen '+esc(a.lastSeen||'')+'</span><div class="actions">'
+        +'<button class="btn btn-secondary btn-sm" type="button" data-a="edit" data-id="'+esc(a.id)+'">Edit</button>'
+        +'<button class="btn btn-secondary btn-sm" type="button" data-a="connect" data-id="'+esc(a.id)+'">Connect</button>'
+        +'<button class="btn btn-secondary btn-sm" type="button" data-a="toggle" data-id="'+esc(a.id)+'">'+(active?'Pause':'Resume')+'</button>'
+        +'<button class="btn btn-secondary btn-sm" type="button" data-a="rotate" data-id="'+esc(a.id)+'">Rotate</button>'
+        +'</div></div>';
+      grid.appendChild(card);
+    });
+    renderLog();
+    rebuildConnectSelect();
+  }
+  function applyState(next){state=next||state;render();}
+  grid.addEventListener('click',function(e){
+    var b=e.target.closest('button[data-a]'); if(!b)return;
+    var id=b.getAttribute('data-id');
+    var a=agents().filter(function(x){return String(x.id)===String(id)})[0]; if(!a)return;
+    if(b.dataset.a==='edit'){openAgentModal(a);}
+    else if(b.dataset.a==='connect'){
+      var sel=document.getElementById('connect-agent'); sel.value=String(a.id);
+      document.getElementById('connect-card').scrollIntoView({behavior:'smooth',block:'center'});
+      document.getElementById('connect-btn').focus();
+      showToast('Ready to connect '+a.name+' above');
+    }
+    else if(b.dataset.a==='toggle'){
+      var action=activeAction(a);
+      window.latchCall('agentAction',{id:a.id,action:action}).then(function(next){applyState(next);showToast(a.name+' is now '+(action==='pause'?'paused':'active'));}).catch(function(err){showToast(errText(err,'Could not update '+a.name));});
+    }
+    else if(b.dataset.a==='rotate'){
+      window.latchCall('agentAction',{id:a.id,action:'rotate'}).then(function(next){applyState(next);showToast('Rotated token for '+a.name);}).catch(function(err){showToast(errText(err,'Could not rotate '+a.name));});
+    }
+  });
+  function activeAction(a){return a.status==='active'?'pause':'resume';}
+  document.getElementById('agent-search').addEventListener('input',function(e){query=e.target.value;render();});
+  document.querySelectorAll('.status-tab').forEach(function(t){t.addEventListener('click',function(){status=t.dataset.status;document.querySelectorAll('.status-tab').forEach(function(x){x.setAttribute('aria-pressed',x===t?'true':'false')});render();});});
+
+  document.getElementById('connect-btn').addEventListener('click',function(){
+    var sel=document.getElementById('connect-agent');
+    var id=sel.value;
+    var client=document.getElementById('connect-client').value;
+    if(!id){showToast('Create an agent first, then connect it');return;}
+    var agent=agents().filter(function(x){return String(x.id)===String(id)})[0];
+    var agentName=agent?agent.name:id;
+    window.latchCall('connectAgent',{id:id,client:client}).then(function(r){
+      document.getElementById('connect-snippet').textContent=r&&r.snippet?String(r.snippet):'';
+      document.getElementById('connect-note').textContent=r&&r.note?String(r.note):('Wrote '+client+' config for '+agentName+'. No token in this file.');
+      document.getElementById('connect-result').hidden=false;
+      showToast('Connected '+agentName+' in '+client);
+    }).catch(function(err){showToast(errText(err,'Could not connect '+agentName));});
+  });
+  document.getElementById('copy-connect').addEventListener('click',function(){
+    var t=document.getElementById('connect-snippet').textContent;
+    if(navigator.clipboard)navigator.clipboard.writeText(t).catch(function(){});
+    showToast('Copied config snippet');
+  });
+
+  function renderSecretPicks(selected){
+    var all=((state&&state.secrets)||[]).map(function(s){return s.name});
+    (selected||[]).forEach(function(s){if(all.indexOf(s)===-1)all.push(s);});
+    document.getElementById('agent-secret-picks').innerHTML=all.map(function(s){
+      var on=(selected||[]).indexOf(s)>-1;
+      return '<label class="pill pill-scope pick"><input type="checkbox" name="agent-secret" value="'+esc(s)+'"'+(on?' checked':'')+'> '+esc(s)+'</label>';
+    }).join('');
+  }
+  function openAgentModal(agent){
+    editingId=agent?agent.id:null;
+    modalForm.reset();
+    document.getElementById('agent-modal-title').textContent=agent?('Edit '+agent.name):'Create a new agent';
+    document.getElementById('agent-modal-sub').textContent=agent
+      ?'Change which secrets this agent may read, then save. Taking a key away stops it reading that secret at once.'
+      :'Give it a name and pick exactly which secrets it may read. It gets its own token, created by Latch, and you connect it with the panel above.';
+    document.getElementById('agent-modal-submit').textContent=agent?'Save changes':'Create agent';
+    if(agent){
+      document.getElementById('new-agent-name').value=agent.name||'';
+      document.getElementById('new-agent-role').value=agent.role||'';
+      renderSecretPicks(agent.scopes||[]);
+    }else{
+      renderSecretPicks([]);
+    }
+    modalBackdrop.hidden=false;
+    document.getElementById('new-agent-name').focus();
+  }
+  function closeAgentModal(){modalBackdrop.hidden=true; editingId=null; modalForm.reset();}
+  document.getElementById('open-create-btn').addEventListener('click',function(){openAgentModal(null);});
+  document.getElementById('cancel-agent-btn').addEventListener('click',closeAgentModal);
+  modalBackdrop.addEventListener('click',function(e){if(e.target===modalBackdrop)closeAgentModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape'&&!modalBackdrop.hidden)closeAgentModal();});
+  modalForm.addEventListener('submit',function(e){
+    e.preventDefault();
+    var name=document.getElementById('new-agent-name').value.trim();
+    var role=document.getElementById('new-agent-role').value.trim()||'Custom personal agent';
+    var scopes=[];
+    modalForm.querySelectorAll('input[name="agent-secret"]:checked').forEach(function(c){scopes.push(c.value);});
+    if(!name){showToast('Give the agent a name first');return;}
+    if(scopes.length===0){showToast('Pick at least one secret this agent may read');return;}
+    var isEdit=!!editingId;
+    var editingIdCopy=editingId;
+    var call=isEdit
+      ? window.latchCall('editAgent',{id:editingIdCopy,name:name,role:role,scopes:scopes})
+      : window.latchCall('createAgent',{name:name,role:role,scopes:scopes});
+    call.then(function(next){
+      state=next; render();
+      var sel=document.getElementById('connect-agent');
+      var match=agents().filter(function(a){return a.name===name})[0];
+      if(match)sel.value=String(match.id);
+      closeAgentModal();
+      if(isEdit)showToast('Updated '+name+'. It can now read '+scopes.length+(scopes.length===1?' key.':' keys.'));
+      else showToast('Created '+name+'. Use Connect above to hand it to a client.');
+      if(!isEdit)document.getElementById('connect-card').scrollIntoView({behavior:'smooth',block:'center'});
+    }).catch(function(err){showToast(errText(err,'Could not save '+name));});
+  });
+  document.getElementById('lock-btn').addEventListener('click',function(e){
+    e.preventDefault();
+    window.latchCall('lockUi',{}).catch(function(){}).then(function(){window.latchGo('login.html');});
+  });
+
+  window.latchCall('getState',{}).then(function(s){
+    if(!s||s.uiLocked||!s.exists){window.latchGo('login.html');return;}
+    state=s; render();
+  }).catch(function(e){
+    showToast(errText(e,'Could not load the vault'));
+    render();
+  });
+})();
+</script>
+</body>
+</html>

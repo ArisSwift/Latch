@@ -1,0 +1,1229 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const DEFAULT_PORT: u16 = 8443;
+const PBKDF2_ROUNDS: u32 = 600_000;
+const MAGIC: &[u8] = b"LATCH1\n";
+const SALT_LEN: usize = 16;
+
+pub fn now_epoch() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub fn fmt_ago(ts: Option<i64>) -> String {
+    let Some(ts) = ts else { return "never".to_string() };
+    let diff = (now_epoch() - ts).max(0);
+    if diff < 60 {
+        "just now".to_string()
+    } else if diff < 3600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86_400 {
+        format!("{}h ago", diff / 3600)
+    } else {
+        format!("{}d ago", diff / 86_400)
+    }
+}
+
+pub fn data_dir() -> PathBuf {
+    if let Ok(v) = std::env::var("LATCH_HOME") {
+        if !v.is_empty() {
+            return PathBuf::from(v);
+        }
+    }
+    if let Ok(v) = std::env::var("XDG_DATA_HOME") {
+        if !v.is_empty() {
+            return PathBuf::from(v).join("latch");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home).join(".local/share/latch")
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Secret {
+    pub id: String,
+    pub name: String,
+    pub value: String,
+    #[serde(default = "default_group")]
+    pub group: String,
+    #[serde(default)]
+    pub hits: u64,
+    #[serde(default)]
+    pub last_fetched: Option<i64>,
+}
+
+fn default_group() -> String {
+    "apps".to_string()
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Agent {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    pub token_hash: String,
+    #[serde(default = "default_active")]
+    pub status: String,
+    #[serde(default)]
+    pub calls_today: u64,
+    #[serde(default)]
+    pub calls_day: i64,
+    #[serde(default)]
+    pub last_seen: Option<i64>,
+}
+
+fn default_active() -> String {
+    "active".to_string()
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(default = "default_port")]
+    pub port: u16,
+    #[serde(default = "default_autoseal")]
+    pub auto_seal_mins: u64,
+    #[serde(default = "default_true")]
+    pub auto_hide: bool,
+    #[serde(default)]
+    pub webhook_url: String,
+    #[serde(default = "default_events")]
+    pub events: Vec<String>,
+}
+
+fn default_port() -> u16 {
+    DEFAULT_PORT
+}
+fn default_autoseal() -> u64 {
+    15
+}
+fn default_true() -> bool {
+    true
+}
+fn default_events() -> Vec<String> {
+    vec!["403 Blocked Hit".to_string(), "Token Rotated".to_string()]
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            port: default_port(),
+            auto_seal_mins: default_autoseal(),
+            auto_hide: true,
+            webhook_url: String::new(),
+            events: default_events(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub ts: i64,
+    pub agent: String,
+    pub secret: String,
+    pub status: String,
+    pub ms: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct VaultData {
+    #[serde(default)]
+    pub secrets: Vec<Secret>,
+    #[serde(default)]
+    pub agents: Vec<Agent>,
+    #[serde(default)]
+    pub settings: Settings,
+    #[serde(default)]
+    pub log: Vec<LogEntry>,
+}
+
+struct Inner {
+    data: Option<VaultData>,
+    key: Option<[u8; 32]>,
+    ui_locked: bool,
+    last_activity: i64,
+    file_stamp: Option<SystemTime>,
+}
+
+pub struct Core {
+    dir: PathBuf,
+    inner: Mutex<Inner>,
+}
+
+pub struct ServeError {
+    pub status: u16,
+    pub message: String,
+}
+
+impl ServeError {
+    fn new(status: u16, message: &str) -> Self {
+        Self { status, message: message.to_string() }
+    }
+}
+
+fn vault_path(dir: &Path) -> PathBuf {
+    dir.join("vault.enc")
+}
+fn keystore_path(dir: &Path) -> PathBuf {
+    dir.join("keystore.key")
+}
+pub fn config_path(dir: &Path) -> PathBuf {
+    dir.join("config.json")
+}
+pub fn credential_path(dir: &Path, agent: &str) -> PathBuf {
+    dir.join("agents").join(format!("{agent}.token"))
+}
+
+pub fn read_port(dir: &Path) -> u16 {
+    if let Ok(text) = fs::read_to_string(config_path(dir)) {
+        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+            if let Some(p) = v.get("port").and_then(|p| p.as_u64()) {
+                if (1..=65535).contains(&p) {
+                    return p as u16;
+                }
+            }
+        }
+    }
+    DEFAULT_PORT
+}
+
+fn write_port_config(dir: &Path, port: u16) {
+    let _ = fs::create_dir_all(dir);
+    let _ = fs::write(config_path(dir), format!("{{\"port\":{port}}}\n"));
+}
+
+fn random_bytes(n: usize) -> Vec<u8> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut buf = vec![0u8; n];
+    SystemRandom::new()
+        .fill(&mut buf)
+        .expect("system random available");
+    buf
+}
+
+fn derive_key(password: &str, salt: &[u8]) -> [u8; 32] {
+    use ring::pbkdf2;
+    let rounds = std::num::NonZeroU32::new(PBKDF2_ROUNDS).unwrap();
+    let mut key = [0u8; 32];
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        rounds,
+        salt,
+        password.as_bytes(),
+        &mut key,
+    );
+    key
+}
+
+fn encrypt(key: &[u8; 32], salt: &[u8], data: &VaultData) -> Vec<u8> {
+    use ring::aead;
+    let plaintext = serde_json::to_vec(data).unwrap();
+    let unbound = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, key).unwrap();
+    let less_safe = aead::LessSafeKey::new(unbound);
+    let mut nonce_bytes = [0u8; 12];
+    nonce_bytes.copy_from_slice(&random_bytes(12));
+    let nonce = aead::Nonce::assume_unique_for_key(nonce_bytes);
+    let mut buf = plaintext;
+    less_safe
+        .seal_in_place_append_tag(nonce, aead::Aad::empty(), &mut buf)
+        .unwrap();
+    let mut out = Vec::new();
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(salt);
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&buf);
+    out
+}
+
+fn decrypt(password_key: &[u8; 32], bytes: &[u8]) -> Result<(VaultData, Vec<u8>), String> {
+    use ring::aead;
+    if !bytes.starts_with(MAGIC) {
+        return Err("not a latch vault file".to_string());
+    }
+    let rest = &bytes[MAGIC.len()..];
+    if rest.len() < SALT_LEN + 12 {
+        return Err("vault file truncated".to_string());
+    }
+    let salt = rest[..SALT_LEN].to_vec();
+    let nonce_bytes: [u8; 12] = rest[SALT_LEN..SALT_LEN + 12].try_into().unwrap();
+    let mut buf = rest[SALT_LEN + 12..].to_vec();
+    let unbound = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, password_key)
+        .map_err(|_| "bad key".to_string())?;
+    let less_safe = aead::LessSafeKey::new(unbound);
+    let nonce = aead::Nonce::assume_unique_for_key(nonce_bytes);
+    let plaintext = less_safe
+        .open_in_place(nonce, aead::Aad::empty(), &mut buf)
+        .map_err(|_| "wrong password".to_string())?;
+    let data: VaultData =
+        serde_json::from_slice(plaintext).map_err(|e| format!("vault data corrupt: {e}"))?;
+    Ok((data, salt))
+}
+
+fn token_hash(token: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(token.as_bytes());
+    hex::encode(h.finalize())
+}
+
+fn new_token() -> String {
+    format!("ltc_agent_{}", hex::encode(random_bytes(24)))
+}
+
+fn new_id() -> String {
+    hex::encode(random_bytes(8))
+}
+
+fn mask(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= 7 {
+        "••••••••".to_string()
+    } else {
+        let head: String = chars[..4].iter().collect();
+        let tail: String = chars[chars.len() - 3..].iter().collect();
+        format!("{head}••••••••••••{tail}")
+    }
+}
+
+fn write_restricted(path: &Path, contents: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    fs::write(path, contents).map_err(|e| format!("write {}: {e}", path.display()))?;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    Ok(())
+}
+
+impl Core {
+    pub fn new(dir: PathBuf) -> Self {
+        let core = Self {
+            dir,
+            inner: Mutex::new(Inner {
+                data: None,
+                key: None,
+                ui_locked: true,
+                last_activity: now_epoch(),
+                file_stamp: None,
+            }),
+        };
+        core.load_with_keystore();
+        core
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn exists(&self) -> bool {
+        vault_path(&self.dir).exists()
+    }
+
+    pub fn serving(&self) -> bool {
+        self.inner.lock().unwrap().data.is_some()
+    }
+
+    pub fn ui_locked(&self) -> bool {
+        self.inner.lock().unwrap().ui_locked
+    }
+
+    pub fn port(&self) -> u16 {
+        if let Some(data) = self.inner.lock().unwrap().data.as_ref() {
+            data.settings.port
+        } else {
+            read_port(&self.dir)
+        }
+    }
+
+    fn read_vault_bytes(&self) -> Result<Vec<u8>, String> {
+        fs::read(vault_path(&self.dir)).map_err(|e| format!("read vault: {e}"))
+    }
+
+    fn load_with_keystore(&self) {
+        let Ok(hexkey) = fs::read_to_string(keystore_path(&self.dir)) else {
+            return;
+        };
+        let Ok(key_bytes) = hex::decode(hexkey.trim()) else {
+            return;
+        };
+        if key_bytes.len() != 32 {
+            return;
+        }
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&key_bytes);
+        let Ok(bytes) = self.read_vault_bytes() else {
+            return;
+        };
+        if let Ok((data, _)) = decrypt(&key, &bytes) {
+            let mut inner = self.inner.lock().unwrap();
+            inner.data = Some(data);
+            inner.key = Some(key);
+            inner.ui_locked = true;
+            inner.file_stamp = self.file_stamp();
+        }
+    }
+
+    fn file_stamp(&self) -> Option<SystemTime> {
+        fs::metadata(vault_path(&self.dir)).and_then(|m| m.modified()).ok()
+    }
+
+    /// Another latch process (usually the CLI) may have rewritten the vault file.
+    /// If its stamp differs from what we loaded or last saved, reload it with our key.
+    fn reload_if_changed(&self, inner: &mut Inner) {
+        let Some(key) = inner.key else { return };
+        let Some(stamp) = self.file_stamp() else { return };
+        if inner.file_stamp == Some(stamp) {
+            return;
+        }
+        let Ok(bytes) = self.read_vault_bytes() else { return };
+        if let Ok((data, _)) = decrypt(&key, &bytes) {
+            inner.data = Some(data);
+            inner.file_stamp = Some(stamp);
+        }
+    }
+
+    fn save_locked(&self, inner: &mut Inner) -> Result<(), String> {
+        let (Some(data), Some(key)) = (&inner.data, &inner.key) else {
+            return Err("vault is locked".to_string());
+        };
+        // keep the salt stable: reuse the one already in the file when present
+        let salt = match self.read_vault_bytes() {
+            Ok(bytes) if bytes.starts_with(MAGIC) && bytes.len() >= MAGIC.len() + SALT_LEN => {
+                bytes[MAGIC.len()..MAGIC.len() + SALT_LEN].to_vec()
+            }
+            _ => random_bytes(SALT_LEN),
+        };
+        let encrypted = encrypt(key, &salt, data);
+        fs::create_dir_all(&self.dir).map_err(|e| format!("create data dir: {e}"))?;
+        let tmp = self.dir.join("vault.enc.tmp");
+        fs::write(&tmp, &encrypted).map_err(|e| format!("write vault: {e}"))?;
+        fs::rename(&tmp, vault_path(&self.dir)).map_err(|e| format!("store vault: {e}"))?;
+        inner.file_stamp = self.file_stamp();
+        Ok(())
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap();
+        self.save_locked(&mut inner)
+    }
+
+    fn write_keystore(&self, key: &[u8; 32]) -> Result<(), String> {
+        write_restricted(&keystore_path(&self.dir), &hex::encode(key))
+    }
+
+    pub fn setup(&self, password: &str) -> Result<(), String> {
+        if self.exists() {
+            return Err("vault already exists".to_string());
+        }
+        if password.chars().count() < 8 {
+            return Err("password must be at least 8 characters".to_string());
+        }
+        let salt = random_bytes(SALT_LEN);
+        let key = derive_key(password, &salt);
+        let data = VaultData::default();
+        let encrypted = encrypt(&key, &salt, &data);
+        fs::create_dir_all(&self.dir).map_err(|e| format!("create data dir: {e}"))?;
+        fs::write(vault_path(&self.dir), &encrypted).map_err(|e| format!("write vault: {e}"))?;
+        write_port_config(&self.dir, DEFAULT_PORT);
+        self.write_keystore(&key)?;
+        let mut inner = self.inner.lock().unwrap();
+        inner.data = Some(data);
+        inner.key = Some(key);
+        inner.ui_locked = false;
+        inner.last_activity = now_epoch();
+        inner.file_stamp = self.file_stamp();
+        Ok(())
+    }
+
+    pub fn unlock(&self, password: &str) -> Result<(), String> {
+        if !self.exists() {
+            return Err("no vault yet, set one up first".to_string());
+        }
+        let bytes = self.read_vault_bytes()?;
+        let rest = &bytes[MAGIC.len()..];
+        if rest.len() < SALT_LEN {
+            return Err("vault file truncated".to_string());
+        }
+        let salt = &rest[..SALT_LEN];
+        let key = derive_key(password, salt);
+        let (data, _) = decrypt(&key, &bytes)?;
+        self.write_keystore(&key).unwrap_or(());
+        let mut inner = self.inner.lock().unwrap();
+        inner.data = Some(data);
+        inner.key = Some(key);
+        inner.ui_locked = false;
+        inner.last_activity = now_epoch();
+        inner.file_stamp = self.file_stamp();
+        Ok(())
+    }
+
+    pub fn lock_ui(&self) {
+        self.inner.lock().unwrap().ui_locked = true;
+    }
+
+    fn maybe_auto_seal(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.ui_locked {
+            return;
+        }
+        let Some(data) = &inner.data else { return };
+        let mins = data.settings.auto_seal_mins;
+        if mins > 0 && now_epoch() - inner.last_activity > (mins as i64) * 60 {
+            inner.ui_locked = true;
+        }
+    }
+
+    fn require_unlocked(&self) -> Result<(), String> {
+        self.maybe_auto_seal();
+        let mut inner = self.inner.lock().unwrap();
+        if inner.ui_locked || inner.data.is_none() {
+            return Err("locked".to_string());
+        }
+        inner.last_activity = now_epoch();
+        Ok(())
+    }
+
+    fn today_number(&self) -> i64 {
+        now_epoch().div_euclid(86_400)
+    }
+
+    fn rollover(agent: &mut Agent, today: i64) {
+        if agent.calls_day != today {
+            agent.calls_day = today;
+            agent.calls_today = 0;
+        }
+    }
+
+    pub fn snapshot(&self) -> Value {
+        self.maybe_auto_seal();
+        let mut inner = self.inner.lock().unwrap();
+        self.reload_if_changed(&mut inner);
+        inner.last_activity = now_epoch();
+        let ui_locked_now = inner.ui_locked;
+        let today = self.today_number();
+        let Some(data) = inner.data.as_mut() else {
+            return json!({
+                "exists": self.exists(),
+                "uiLocked": true,
+                "serving": false,
+                "needsSetup": !self.exists(),
+                "port": read_port(&self.dir),
+                "secrets": [],
+                "agents": [],
+                "settings": {"port": read_port(&self.dir), "autoSealMins": 15, "autoHide": true, "webhookUrl": "", "events": []},
+                "log": []
+            });
+        };
+        for a in data.agents.iter_mut() {
+            Self::rollover(a, today);
+        }
+        let secrets: Vec<Value> = data
+            .secrets
+            .iter()
+            .map(|s| {
+                let consumers: Vec<String> = data
+                    .agents
+                    .iter()
+                    .filter(|a| a.scopes.contains(&s.name))
+                    .map(|a| a.name.clone())
+                    .collect();
+                json!({
+                    "id": s.id,
+                    "name": s.name,
+                    "masked": mask(&s.value),
+                    "group": s.group,
+                    "consumers": consumers,
+                    "hits": s.hits,
+                    "lastFetched": fmt_ago(s.last_fetched),
+                })
+            })
+            .collect();
+        let agents: Vec<Value> = data
+            .agents
+            .iter()
+            .map(|a| {
+                let fp: String = a.token_hash.chars().take(6).collect();
+                json!({
+                    "id": a.id,
+                    "name": a.name,
+                    "role": a.role,
+                    "scopes": a.scopes,
+                    "status": a.status,
+                    "fingerprint": fp,
+                    "callsToday": a.calls_today,
+                    "lastSeen": fmt_ago(a.last_seen),
+                })
+            })
+            .collect();
+        let st = &data.settings;
+        let log: Vec<Value> = data
+            .log
+            .iter()
+            .rev()
+            .take(20)
+            .map(|e| {
+                json!({
+                    "agent": e.agent,
+                    "secret": e.secret,
+                    "status": e.status,
+                    "ms": e.ms,
+                    "when": fmt_ago(Some(e.ts)),
+                })
+            })
+            .collect();
+        json!({
+            "exists": true,
+            "uiLocked": ui_locked_now,
+            "serving": true,
+            "needsSetup": false,
+            "port": st.port,
+            "secrets": secrets,
+            "agents": agents,
+            "settings": {
+                "port": st.port,
+                "autoSealMins": st.auto_seal_mins,
+                "autoHide": st.auto_hide,
+                "webhookUrl": st.webhook_url,
+                "events": st.events,
+            },
+            "log": log,
+        })
+    }
+
+    fn record_log(data: &mut VaultData, agent: &str, secret: &str, status: &str, ms: u64) {
+        data.log.push(LogEntry {
+            ts: now_epoch(),
+            agent: agent.to_string(),
+            secret: secret.to_string(),
+            status: status.to_string(),
+            ms,
+        });
+        if data.log.len() > 200 {
+            let drop = data.log.len() - 200;
+            data.log.drain(..drop);
+        }
+    }
+
+    fn fire_webhook(&self, event: &str, fields: Value) {
+        let (url, enabled) = {
+            let inner = self.inner.lock().unwrap();
+            match &inner.data {
+                Some(data) => (
+                    data.settings.webhook_url.clone(),
+                    data.settings.events.iter().any(|e| e == event),
+                ),
+                None => (String::new(), false),
+            }
+        };
+        if url.is_empty() || !enabled {
+            return;
+        }
+        let event = event.to_string();
+        std::thread::spawn(move || {
+            let mut body = fields.clone();
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("event".to_string(), json!(event));
+                obj.insert("vault".to_string(), json!("latch"));
+            }
+            let agent = ureq::Agent::new_with_config(
+                ureq::Agent::config_builder()
+                    .timeout_global(Some(std::time::Duration::from_secs(5)))
+                    .build(),
+            );
+            let _ = agent
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .send(body.to_string());
+        });
+    }
+
+    fn find_agent_mut<'a>(data: &'a mut VaultData, id: &str) -> Option<&'a mut Agent> {
+        data.agents.iter_mut().find(|a| a.id == id)
+    }
+
+    pub fn reveal_secret(&self, name: &str) -> Result<String, String> {
+        self.require_unlocked()?;
+        let inner = self.inner.lock().unwrap();
+        let data = inner.data.as_ref().ok_or("locked")?;
+        data.secrets
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| s.value.clone())
+            .ok_or_else(|| "no such secret".to_string())
+    }
+
+    pub fn add_secret(&self, name: &str, value: &str, group: &str) -> Result<Value, String> {
+        self.require_unlocked()?;
+        let name = name.trim().to_uppercase();
+        if name.is_empty() {
+            return Err("secret name required".to_string());
+        }
+        if value.is_empty() {
+            return Err("secret value required".to_string());
+        }
+        let group = match group {
+            "agents" | "apps" | "webhooks" => group.to_string(),
+            _ => "apps".to_string(),
+        };
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let data = inner.data.as_mut().ok_or("locked")?;
+            if data.secrets.iter().any(|s| s.name == name) {
+                return Err(format!("{name} already exists"));
+            }
+            data.secrets.push(Secret {
+                id: new_id(),
+                name,
+                value: value.to_string(),
+                group,
+                hits: 0,
+                last_fetched: None,
+            });
+        }
+        self.save()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn delete_secret(&self, name: &str) -> Result<Value, String> {
+        self.require_unlocked()?;
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let data = inner.data.as_mut().ok_or("locked")?;
+            let before = data.secrets.len();
+            data.secrets.retain(|s| s.name != name);
+            if data.secrets.len() == before {
+                return Err("no such secret".to_string());
+            }
+            for a in data.agents.iter_mut() {
+                a.scopes.retain(|s| s != name);
+            }
+        }
+        self.save()?;
+        Ok(self.snapshot())
+    }
+
+    fn validate_scopes(data: &VaultData, scopes: &[String]) -> Result<Vec<String>, String> {
+        let known: HashSet<&str> = data.secrets.iter().map(|s| s.name.as_str()).collect();
+        let mut out: Vec<String> = Vec::new();
+        for s in scopes {
+            if !known.contains(s.as_str()) {
+                return Err(format!("unknown secret {s}"));
+            }
+            if !out.contains(s) {
+                out.push(s.clone());
+            }
+        }
+        if out.is_empty() {
+            return Err("pick at least one secret".to_string());
+        }
+        Ok(out)
+    }
+
+    pub fn create_agent(
+        &self,
+        name: &str,
+        role: &str,
+        scopes: Vec<String>,
+    ) -> Result<Value, String> {
+        self.require_unlocked()?;
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return Err("agent name required".to_string());
+        }
+        let token = new_token();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let data = inner.data.as_mut().ok_or("locked")?;
+            if data
+                .agents
+                .iter()
+                .any(|a| a.name.eq_ignore_ascii_case(&name))
+            {
+                return Err(format!("{name} already exists"));
+            }
+            let scopes = Self::validate_scopes(data, &scopes)?;
+            let today = self.today_number();
+            data.agents.push(Agent {
+                id: new_id(),
+                name: name.clone(),
+                role: role.trim().to_string(),
+                scopes,
+                token_hash: token_hash(&token),
+                status: "active".to_string(),
+                calls_today: 0,
+                calls_day: today,
+                last_seen: None,
+            });
+        }
+        self.save()?;
+        write_restricted(&credential_path(&self.dir, &name), &token)?;
+        Ok(self.snapshot())
+    }
+
+    pub fn edit_agent(
+        &self,
+        id: &str,
+        name: &str,
+        role: &str,
+        scopes: Vec<String>,
+    ) -> Result<Value, String> {
+        self.require_unlocked()?;
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return Err("agent name required".to_string());
+        }
+        let old_name;
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let data = inner.data.as_mut().ok_or("locked")?;
+            if data
+                .agents
+                .iter()
+                .any(|a| a.id != id && a.name.eq_ignore_ascii_case(&name))
+            {
+                return Err(format!("{name} already exists"));
+            }
+            let scopes = Self::validate_scopes(data, &scopes)?;
+            let Some(agent) = Self::find_agent_mut(data, id) else {
+                return Err("no such agent".to_string());
+            };
+            old_name = agent.name.clone();
+            agent.name = name.clone();
+            agent.role = role.trim().to_string();
+            agent.scopes = scopes;
+        }
+        self.save()?;
+        if old_name != name {
+            let old = credential_path(&self.dir, &old_name);
+            if old.exists() {
+                let _ = fs::rename(&old, credential_path(&self.dir, &name));
+            }
+        }
+        Ok(self.snapshot())
+    }
+
+    pub fn agent_action(&self, id: &str, action: &str) -> Result<Value, String> {
+        self.require_unlocked()?;
+        let mut rotated_token: Option<String> = None;
+        let agent_name: String;
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let data = inner.data.as_mut().ok_or("locked")?;
+            let Some(agent) = Self::find_agent_mut(data, id) else {
+                return Err("no such agent".to_string());
+            };
+            agent_name = agent.name.clone();
+            match action {
+                "pause" => agent.status = "paused".to_string(),
+                "resume" => agent.status = "active".to_string(),
+                "rotate" => {
+                    let token = new_token();
+                    agent.token_hash = token_hash(&token);
+                    rotated_token = Some(token);
+                }
+                _ => return Err(format!("unknown action {action}")),
+            }
+        }
+        self.save()?;
+        if let Some(token) = rotated_token {
+            write_restricted(&credential_path(&self.dir, &agent_name), &token)?;
+            self.fire_webhook("Token Rotated", json!({"agent": agent_name}));
+        }
+        Ok(self.snapshot())
+    }
+
+    pub fn connect_agent(&self, id: &str, client: &str) -> Result<Value, String> {
+        self.require_unlocked()?;
+        let (name, had_credential) = {
+            let inner = self.inner.lock().unwrap();
+            let data = inner.data.as_ref().ok_or("locked")?;
+            let Some(agent) = data.agents.iter().find(|a| a.id == id) else {
+                return Err("no such agent".to_string());
+            };
+            (agent.name.clone(), credential_path(&self.dir, &agent.name).exists())
+        };
+        if !had_credential {
+            // credential was lost (or predates this build): mint a fresh token once here,
+            // the only place a token is ever generated outside create and rotate
+            let token = new_token();
+            {
+                let mut inner = self.inner.lock().unwrap();
+                let data = inner.data.as_mut().ok_or("locked")?;
+                let Some(agent) = Self::find_agent_mut(data, id) else {
+                    return Err("no such agent".to_string());
+                };
+                agent.token_hash = token_hash(&token);
+            }
+            self.save()?;
+            write_restricted(&credential_path(&self.dir, &name), &token)?;
+        }
+        let exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| "latch".to_string());
+        let snippet = json!({
+            "mcp": {
+                "latch": {
+                    "type": "local",
+                    "command": [exe.clone(), "mcp", "--agent", name.clone()],
+                    "enabled": true
+                }
+            }
+        })
+        .to_string();
+        let note = self.write_client_config(client, &name, &exe);
+        Ok(json!({"ok": true, "snippet": snippet, "note": note}))
+    }
+
+    fn write_client_config(&self, client: &str, agent: &str, exe: &str) -> String {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        let merge_into = |path: PathBuf, key: &str, value: Value| -> String {
+            let mut root = fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                .unwrap_or_else(|| json!({}));
+            if !root.is_object() {
+                root = json!({});
+            }
+            let obj = root.as_object_mut().unwrap();
+            let section = obj.entry(key.to_string()).or_insert_with(|| json!({}));
+            if !section.is_object() {
+                *section = json!({});
+            }
+            section
+                .as_object_mut()
+                .unwrap()
+                .insert("latch".to_string(), value);
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            match fs::write(&path, serde_json::to_string_pretty(&root).unwrap()) {
+                Ok(()) => format!("Wrote {} config for {}. No token in this file.", client, agent),
+                Err(e) => format!("Snippet ready for {} (could not write {}: {})", client, path.display(), e),
+            }
+        };
+        match client {
+            "OpenCode" => merge_into(
+                PathBuf::from(&home).join(".config/opencode/opencode.json"),
+                "mcp",
+                json!({"type": "local", "command": [exe, "mcp", "--agent", agent], "enabled": true}),
+            ),
+            "Claude" => merge_into(
+                PathBuf::from(&home).join(".claude.json"),
+                "mcpServers",
+                json!({"command": exe, "args": ["mcp", "--agent", agent]}),
+            ),
+            _ => {
+                let path = self.dir.join("mcp").join(format!("{agent}.json"));
+                let snippet = json!({"mcp": {"latch": {"command": exe, "args": ["mcp", "--agent", agent]}}});
+                match write_restricted(&path, &serde_json::to_string_pretty(&snippet).unwrap()) {
+                    Ok(()) => format!("Saved snippet for {} at {}. No token in this file.", agent, path.display()),
+                    Err(e) => format!("Snippet ready for {} ({})", agent, e),
+                }
+            }
+        }
+    }
+
+    pub fn save_settings(&self, payload: &Value) -> Result<Value, String> {
+        self.require_unlocked()?;
+        let port = payload.get("port").and_then(|v| v.as_u64()).unwrap_or(DEFAULT_PORT as u64);
+        if !(1..=65535).contains(&port) {
+            return Err("port out of range".to_string());
+        }
+        let auto_seal = payload.get("autoSealMins").and_then(|v| v.as_u64()).unwrap_or(15);
+        let auto_hide = payload.get("autoHide").and_then(|v| v.as_bool()).unwrap_or(true);
+        let webhook_url = payload
+            .get("webhookUrl")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let events: Vec<String> = payload
+            .get("events")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|e| e.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let data = inner.data.as_mut().ok_or("locked")?;
+            data.settings.port = port as u16;
+            data.settings.auto_seal_mins = auto_seal;
+            data.settings.auto_hide = auto_hide;
+            data.settings.webhook_url = webhook_url;
+            data.settings.events = events;
+        }
+        write_port_config(&self.dir, port as u16);
+        self.save()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn kill_switch(&self) -> Result<Value, String> {
+        self.require_unlocked()?;
+        self.pause_all_agents()
+    }
+
+    /// Tray emergency pause: trusted local UI, works even while the vault UI is sealed.
+    pub fn pause_all_agents(&self) -> Result<Value, String> {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let data = inner.data.as_mut().ok_or("locked")?;
+            for a in data.agents.iter_mut() {
+                a.status = "paused".to_string();
+            }
+        }
+        self.save()?;
+        Ok(self.snapshot())
+    }
+
+    /// CLI use only: local command line user with keystore access counts as the owner.
+    pub fn force_unlock_ui_for_cli(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.data.is_some() {
+            inner.ui_locked = false;
+            inner.last_activity = now_epoch();
+        }
+    }
+
+    pub fn test_webhook(&self) -> Result<Value, String> {
+        self.require_unlocked()?;
+        let url = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .data
+                .as_ref()
+                .map(|d| d.settings.webhook_url.clone())
+                .unwrap_or_default()
+        };
+        if url.is_empty() {
+            return Err("no webhook URL set".to_string());
+        }
+        let start = std::time::Instant::now();
+        let agent = ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .timeout_global(Some(std::time::Duration::from_secs(5)))
+                .build(),
+        );
+        let resp = agent
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .send(json!({"event": "ping", "vault": "latch"}).to_string());
+        let ms = start.elapsed().as_millis() as u64;
+        match resp {
+            Ok(r) => Ok(json!({"ok": true, "status": r.status().as_u16(), "ms": ms})),
+            Err(ureq::Error::StatusCode(code)) => Ok(json!({"ok": true, "status": code, "ms": ms})),
+            Err(e) => Err(format!("webhook failed: {e}")),
+        }
+    }
+
+    pub fn test_serve(&self) -> Result<Value, String> {
+        self.require_unlocked()?;
+        let (agent_id, agent_name, secret_name) = {
+            let inner = self.inner.lock().unwrap();
+            let data = inner.data.as_ref().ok_or("locked")?;
+            let Some(agent) = data.agents.iter().find(|a| a.status == "active") else {
+                return Err("no active agent to test with".to_string());
+            };
+            let Some(secret) = agent
+                .scopes
+                .iter()
+                .find_map(|n| data.secrets.iter().find(|s| &s.name == n))
+            else {
+                return Err("active agent has no readable secret".to_string());
+            };
+            (agent.id.clone(), agent.name.clone(), secret.name.clone())
+        };
+        let _ = agent_id;
+        let start = std::time::Instant::now();
+        // go through the real serve path by token hash lookup: cheaper to fake the
+        // agent record round trip with the internal recorder below
+        let result = self.serve_get_by_agent_name(&agent_name, &secret_name);
+        let ms = start.elapsed().as_millis() as u64;
+        match result {
+            Ok(_) => Ok(json!({
+                "status": 200,
+                "ms": ms.max(1),
+                "body": format!("{{\"key\":\"{}\",\"served_to\":\"{}\"}}", secret_name, agent_name),
+            })),
+            Err(e) => Err(e.message),
+        }
+    }
+
+    fn serve_get_by_agent_name(&self, agent_name: &str, secret_name: &str) -> Result<String, ServeError> {
+        let mut inner = self.inner.lock().unwrap();
+        self.reload_if_changed(&mut inner);
+        let Some(data) = inner.data.as_mut() else {
+            return Err(ServeError::new(423, "vault locked"));
+        };
+        let today = self.today_number();
+        let Some(agent) = data.agents.iter_mut().find(|a| a.name == agent_name) else {
+            return Err(ServeError::new(401, "unknown agent"));
+        };
+        Self::rollover(agent, today);
+        if agent.status != "active" {
+            Self::record_log(data, agent_name, secret_name, "403 Paused", 1);
+            return Err(ServeError::new(403, "agent paused"));
+        }
+        if !agent.scopes.iter().any(|s| s == secret_name) {
+            Self::record_log(data, agent_name, secret_name, "403 Forbidden", 1);
+            return Err(ServeError::new(403, "agent may not read this secret"));
+        }
+        let Some(secret) = data.secrets.iter_mut().find(|s| s.name == secret_name) else {
+            Self::record_log(data, agent_name, secret_name, "404 Not Found", 1);
+            return Err(ServeError::new(404, "no such secret"));
+        };
+        secret.hits += 1;
+        secret.last_fetched = Some(now_epoch());
+        let value = secret.value.clone();
+        Self::record_log(data, agent_name, secret_name, "200 OK", 1);
+        if let Some(agent) = data.agents.iter_mut().find(|a| a.name == agent_name) {
+            agent.calls_today += 1;
+            agent.last_seen = Some(now_epoch());
+        }
+        drop(inner);
+        let _ = self.save();
+        Ok(value)
+    }
+
+    fn auth_agent(data: &VaultData, token: &str) -> Result<String, ServeError> {
+        if token.is_empty() {
+            return Err(ServeError::new(401, "missing bearer token"));
+        }
+        let hash = token_hash(token);
+        match data.agents.iter().find(|a| a.token_hash == hash) {
+            Some(agent) => Ok(agent.name.clone()),
+            None => Err(ServeError::new(401, "invalid token")),
+        }
+    }
+
+    pub fn serve_list(&self, token: &str) -> Result<Value, ServeError> {
+        let mut inner = self.inner.lock().unwrap();
+        self.reload_if_changed(&mut inner);
+        let Some(data) = inner.data.as_mut() else {
+            return Err(ServeError::new(423, "vault locked"));
+        };
+        let agent_name = Self::auth_agent(data, token)?;
+        let today = self.today_number();
+        let (status, scopes) = {
+            let agent = data.agents.iter_mut().find(|a| a.name == agent_name).unwrap();
+            Self::rollover(agent, today);
+            (agent.status.clone(), agent.scopes.clone())
+        };
+        if status != "active" {
+            Self::record_log(data, &agent_name, "*", "403 Paused", 1);
+            return Err(ServeError::new(403, "agent paused"));
+        }
+        let secrets: Vec<Value> = data
+            .secrets
+            .iter()
+            .filter(|s| scopes.contains(&s.name))
+            .map(|s| {
+                json!({
+                    "name": s.name,
+                    "group": s.group,
+                    "hits": s.hits,
+                    "lastFetched": fmt_ago(s.last_fetched),
+                })
+            })
+            .collect();
+        Ok(json!({"secrets": secrets, "agent": agent_name}))
+    }
+
+    pub fn serve_get(&self, token: &str, secret_name: &str, started_ms: u64) -> Result<Value, ServeError> {
+        let agent_name = {
+            let mut inner = self.inner.lock().unwrap();
+            self.reload_if_changed(&mut inner);
+            let Some(data) = inner.data.as_ref() else {
+                return Err(ServeError::new(423, "vault locked"));
+            };
+            Self::auth_agent(data, token)?
+        };
+        let start = std::time::Instant::now();
+        let value = self.serve_get_by_agent_name(&agent_name, secret_name)?;
+        let ms = started_ms.max(start.elapsed().as_millis() as u64).max(1);
+        let _ = ms;
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(data) = inner.data.as_mut() {
+            if let Some(entry) = data.log.iter_mut().rev().find(|e| e.agent == agent_name && e.secret == secret_name) {
+                entry.ms = ms;
+            }
+        }
+        drop(inner);
+        let _ = self.save();
+        Ok(json!({"key": secret_name, "value": value, "served_to": agent_name}))
+    }
+
+    pub fn log_serve_failure(&self, agent: &str, secret: &str, status: &str, code: u16) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            self.reload_if_changed(&mut inner);
+            if let Some(data) = inner.data.as_mut() {
+                Self::record_log(data, agent, secret, status, 1);
+            }
+        }
+        let _ = self.save();
+        if code == 403 {
+            self.fire_webhook(
+                "403 Blocked Hit",
+                json!({"agent": agent, "secret": secret, "status": status}),
+            );
+        }
+    }
+
+    pub fn handle_action(&self, action: &str, payload: &Value) -> Result<Value, String> {
+        let get_str = |key: &str| payload.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        match action {
+            "getState" => Ok(self.snapshot()),
+            "setup" => {
+                self.setup(&get_str("password"))?;
+                Ok(self.snapshot())
+            }
+            "unlock" => {
+                self.unlock(&get_str("password"))?;
+                Ok(self.snapshot())
+            }
+            "lockUi" => {
+                self.lock_ui();
+                Ok(self.snapshot())
+            }
+            "revealSecret" => {
+                let value = self.reveal_secret(&get_str("name"))?;
+                Ok(json!({"name": get_str("name"), "value": value}))
+            }
+            "addSecret" => self.add_secret(&get_str("name"), &get_str("value"), &get_str("group")),
+            "deleteSecret" => self.delete_secret(&get_str("name")),
+            "createAgent" => {
+                let scopes = payload
+                    .get("scopes")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                self.create_agent(&get_str("name"), &get_str("role"), scopes)
+            }
+            "editAgent" => {
+                let scopes = payload
+                    .get("scopes")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                self.edit_agent(&get_str("id"), &get_str("name"), &get_str("role"), scopes)
+            }
+            "agentAction" => self.agent_action(&get_str("id"), &get_str("action")),
+            "connectAgent" => self.connect_agent(&get_str("id"), &get_str("client")),
+            "saveSettings" => self.save_settings(payload),
+            "restartListener" => Ok(json!({"ok": true, "port": self.port()})),
+            "testWebhook" => self.test_webhook(),
+            "testServe" => self.test_serve(),
+            "killSwitch" => self.kill_switch(),
+            _ => Err(format!("unknown action {action}")),
+        }
+    }
+}

@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Latch - Settings and Endpoint</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="window">
+  <div class="titlebar" aria-hidden="true"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span>Latch - personal vault</span></div>
+  <div class="shell">
+    <aside class="rail">
+      <div class="brand"><span class="brand-mark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="10.5" r="2.2" fill="currentColor"/><path d="M12 12.7V16.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span><span class="brand-text"><span class="brand-name">Latch</span><br><span class="brand-sub">personal vault</span></span></div>
+      <nav class="nav" aria-label="Vault sections">
+        <a href="secrets.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M11 12 20 3M17 6l3 3"/></svg><span class="label">Secrets</span></a>
+        <a href="agents.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4M8 13h.01M16 13h.01"/></svg><span class="label">Agents &amp; Tokens</span></a>
+        <a href="settings.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0 2-1.2l-2.4-1-2 3.4 2 1.6A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.07-.4.1-.8.1-1.2Z"/></svg><span class="label">Settings</span></a>
+      </nav>
+      <div class="rail-foot">
+        <div class="status-pill"><span class="status-dot"></span><span class="label" id="pill-label">vault.local:8443</span><span class="ms label"></span></div>
+        <a class="lock-btn" href="login.html" id="lock-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg><span class="label">Lock vault</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="toprow rise">
+        <div><p class="eyebrow">SETTINGS</p><h1>Local server and lock behavior.</h1><p class="lede">Tune where Latch listens on your machine, how fast it auto-seals, and where it pings you when an agent hits a secret.</p></div>
+        <button class="btn btn-primary" type="button" id="save-btn">Apply changes</button>
+      </div>
+
+      <div class="grid-2">
+        <section class="card rise" style="--d:70ms" aria-labelledby="endpoint-title">
+          <div class="card-head"><div><h2 class="card-title sans" id="endpoint-title">Local endpoint</h2><p class="card-sub">Bind address and port your apps and agents call.</p></div><span class="pill pill-active" id="listening-pill">Listening</span></div>
+          <div class="field-row">
+            <div class="field"><label for="cfg-host">Host</label><input class="mono" id="cfg-host" type="text" value="vault.local"></div>
+            <div class="field"><label for="cfg-port">Port</label><input class="mono" id="cfg-port" type="number" value="8443"></div>
+          </div>
+          <div class="toggle-row"><div><b>Local HTTPS (self-signed TLS)</b><span>Encrypts bearer headers on LAN</span></div><button type="button" class="switch" id="switch-https" role="switch" aria-checked="true" aria-label="Local HTTPS"><span class="knob"></span></button></div>
+          <div class="card-foot"><span class="meta mono">PID 4821 · uptime 6d 14h</span><button class="btn btn-secondary btn-sm" type="button" id="restart-btn">Restart listener</button></div>
+        </section>
+
+        <section class="card rise" style="--d:130ms" aria-labelledby="lock-title">
+          <div class="card-head"><div><h2 class="card-title sans" id="lock-title">Master lock and auto-seal</h2><p class="card-sub">Control when the UI seals itself after inactivity.</p></div><span class="pill pill-consumer" id="lock-badge">Unlocked</span></div>
+          <div class="field"><label for="cfg-timeout">Auto-seal timeout</label><select id="cfg-timeout"><option value="5">5 minutes</option><option value="15" selected>15 minutes</option><option value="60">1 hour</option><option value="0">Never (trusted workstation)</option></select></div>
+          <div class="toggle-row"><div><b>Auto-hide revealed keys</b><span>Re-mask values after 30 seconds</span></div><button type="button" class="switch" id="switch-autohide" role="switch" aria-checked="true" aria-label="Auto-hide revealed keys"><span class="knob"></span></button></div>
+          <div class="card-foot"><span class="meta">Agents keep serving while UI is sealed</span><button class="btn btn-secondary btn-sm" type="button" id="seal-btn">Seal now</button></div>
+        </section>
+      </div>
+
+      <section class="card rise" style="--d:190ms" aria-labelledby="webhook-title">
+        <div class="card-head"><div><h2 class="card-title sans" id="webhook-title">Webhook alerts</h2><p class="card-sub">Send a lightweight JSON POST to ntfy, Discord, or Telegram whenever a key is rotated or blocked.</p></div><button class="btn btn-primary btn-sm" type="button" id="test-webhook">Send test ping</button></div>
+        <div class="field"><label for="cfg-webhook">Webhook URL</label><input class="mono" id="cfg-webhook" type="url" value="https://ntfy.sh/latch-personal-vault"></div>
+        <div class="chips" role="group" aria-label="Webhook events">
+          <button class="chip event-chip" type="button" aria-pressed="true">403 blocked hit</button>
+          <button class="chip event-chip" type="button" aria-pressed="true">Token rotated</button>
+          <button class="chip event-chip" type="button" aria-pressed="false">Every secret read</button>
+        </div>
+        <div class="serve-response" id="webhook-response"><span id="webhook-response-text">200 OK · 38ms · {"event":"ping","vault":"latch"}</span><span class="meta" id="webhook-response-meta">Delivered</span></div>
+      </section>
+
+      <section class="card card-danger rise" style="--d:250ms">
+        <div class="card-foot" style="margin-top:0">
+          <div><h2 class="card-title sans" style="color:var(--error)">Emergency kill switch</h2><p class="card-sub">Immediately pause every agent bearer token if a laptop or script is compromised.</p></div>
+          <button class="btn btn-danger" type="button" id="kill-btn">Pause all tokens</button>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<script src="app.js"></script>
+<script>
+(function(){
+  var state=null;
+  var toast=document.getElementById('toast');
+  function showToast(m){toast.textContent=m;toast.classList.add('show');clearTimeout(window._t);window._t=setTimeout(function(){toast.classList.remove('show')},2200);}
+  function errText(e,fallback){return e&&e.error?String(e.error):fallback;}
+  function isOn(el){return el.getAttribute('aria-checked')==='true';}
+  function setSwitch(el,on){el.setAttribute('aria-checked',on?'true':'false');}
+  function collectEvents(){
+    var out=[];
+    document.querySelectorAll('.event-chip').forEach(function(c){if(c.getAttribute('aria-pressed')==='true')out.push(c.textContent.trim());});
+    return out;
+  }
+  function applyState(s){
+    if(!s)return;
+    state=s;
+    var settings=s.settings||{};
+    var port=s.port||settings.port||8443;
+    document.getElementById('pill-label').textContent='vault.local:'+port;
+    document.getElementById('cfg-port').value=String(port);
+    var mins=settings.autoSealMins;
+    if(mins!==undefined&&mins!==null){
+      var sel=document.getElementById('cfg-timeout');
+      var v=String(mins);
+      var has=false;
+      Array.prototype.forEach.call(sel.options,function(o){if(o.value===v)has=true;});
+      if(!has){var opt=document.createElement('option');opt.value=v;opt.textContent=(v==='0'?'Never':v+' minutes');sel.appendChild(opt);}
+      sel.value=v;
+    }
+    if(settings.autoHide!==undefined)setSwitch(document.getElementById('switch-autohide'),!!settings.autoHide);
+    if(settings.webhookUrl!==undefined)document.getElementById('cfg-webhook').value=String(settings.webhookUrl||'');
+    if(Array.isArray(settings.events)){
+      document.querySelectorAll('.event-chip').forEach(function(c){
+        c.setAttribute('aria-pressed',settings.events.indexOf(c.textContent.trim())>-1?'true':'false');
+      });
+    }
+    document.getElementById('lock-badge').textContent=s.uiLocked?'Sealed':'Unlocked';
+    var pill=document.getElementById('listening-pill');
+    if(pill){pill.textContent=s.serving?'Listening':'Stopped'; pill.className='pill '+(s.serving?'pill-active':'pill-paused');}
+  }
+  document.querySelectorAll('.switch').forEach(function(sw){sw.addEventListener('click',function(){sw.setAttribute('aria-checked',sw.getAttribute('aria-checked')==='true'?'false':'true')});});
+  document.querySelectorAll('.event-chip').forEach(function(c){c.addEventListener('click',function(){c.setAttribute('aria-pressed',c.getAttribute('aria-pressed')==='true'?'false':'true')});});
+  document.getElementById('save-btn').addEventListener('click',function(){
+    var payload={
+      port:Number(document.getElementById('cfg-port').value)||8443,
+      autoSealMins:Number(document.getElementById('cfg-timeout').value),
+      autoHide:isOn(document.getElementById('switch-autohide')),
+      webhookUrl:document.getElementById('cfg-webhook').value.trim(),
+      events:collectEvents()
+    };
+    window.latchCall('saveSettings',payload).then(function(next){
+      applyState(next);
+      showToast('Applied settings to vault.local:'+payload.port);
+    }).catch(function(e){showToast(errText(e,'Could not apply settings'));});
+  });
+  document.getElementById('restart-btn').addEventListener('click',function(){
+    window.latchCall('restartListener',{}).then(function(r){
+      var port=r&&r.port?r.port:document.getElementById('cfg-port').value;
+      document.getElementById('pill-label').textContent='vault.local:'+port;
+      showToast('Listener restarted on :'+port);
+    }).catch(function(e){showToast(errText(e,'Could not restart listener'));});
+  });
+  document.getElementById('test-webhook').addEventListener('click',function(){
+    var resp=document.getElementById('webhook-response'),text=document.getElementById('webhook-response-text'),meta=document.getElementById('webhook-response-meta');
+    window.latchCall('testWebhook',{}).then(function(r){
+      var status=r&&r.status!==undefined?r.status:'ok';
+      var ms=r&&r.ms!==undefined?r.ms:'?';
+      text.textContent=String(status)+' · '+String(ms)+'ms';
+      meta.textContent='Delivered';
+      resp.style.color='';
+      resp.classList.add('show');
+      showToast('Test ping delivered');
+    }).catch(function(e){
+      text.textContent=errText(e,'Test ping failed');
+      meta.textContent='Failed';
+      resp.style.color='var(--error)';
+      resp.classList.add('show');
+      showToast(errText(e,'Test ping failed'));
+    });
+  });
+  document.getElementById('kill-btn').addEventListener('click',function(){
+    window.latchCall('killSwitch',{}).then(function(next){
+      applyState(next);
+      showToast('All agent tokens paused');
+    }).catch(function(e){showToast(errText(e,'Could not pause all tokens'));});
+  });
+  document.getElementById('seal-btn').addEventListener('click',function(){
+    window.latchCall('lockUi',{}).catch(function(){}).then(function(){window.latchGo('login.html');});
+  });
+  document.getElementById('lock-btn').addEventListener('click',function(e){
+    e.preventDefault();
+    window.latchCall('lockUi',{}).catch(function(){}).then(function(){window.latchGo('login.html');});
+  });
+
+  window.latchCall('getState',{}).then(function(s){
+    if(!s||s.uiLocked||!s.exists){window.latchGo('login.html');return;}
+    applyState(s);
+  }).catch(function(e){
+    showToast(errText(e,'Could not load settings'));
+  });
+})();
+</script>
+</body>
+</html>

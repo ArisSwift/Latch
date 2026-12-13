@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Latch - Vault Login</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="window">
+  <div class="titlebar" aria-hidden="true"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span>Latch - personal vault</span></div>
+  <div class="shell">
+    <!-- Same rail as every screen, dimmed because the vault is sealed -->
+    <aside class="rail" aria-hidden="true" style="opacity:.45">
+      <div class="brand"><span class="brand-mark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="10.5" r="2.2" fill="currentColor"/><path d="M12 12.7V16.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span><span class="brand-text"><span class="brand-name">Latch</span><br><span class="brand-sub">personal vault</span></span></div>
+      <nav class="nav"><a href="secrets.html"><span class="label">Secrets</span></a><a href="agents.html"><span class="label">Agents &amp; Tokens</span></a><a href="settings.html"><span class="label">Settings</span></a></nav>
+      <div class="rail-foot"><div class="status-pill"><span class="status-dot"></span><span class="label" id="pill-label">vault.local:8443</span><span class="ms label"></span></div></div>
+    </aside>
+
+    <main class="sealed-wrap">
+      <section class="unlock-card rise" id="unlock-card" aria-labelledby="unlock-title">
+        <span class="brand-mark"><svg width="26" height="26" viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="10.5" r="2.2" fill="currentColor"/><path d="M12 12.7V16.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span>
+        <div>
+          <h1 id="unlock-title">Vault sealed</h1>
+          <p id="unlock-lede">Unlock to manage your secrets. Your apps and agents keep being served in the background.</p>
+        </div>
+        <form id="unlock-form" style="display:flex;flex-direction:column;gap:14px">
+          <div class="field">
+            <label for="master-password">Master password</label>
+            <input id="master-password" type="password" autocomplete="current-password" placeholder="Your master password" autofocus>
+          </div>
+          <p class="err" id="unlock-error" role="alert">That did not unlock it. Check the password and try again.</p>
+          <button class="btn btn-primary" type="submit" style="width:100%">Unlock vault</button>
+        </form>
+        <form id="setup-form" style="display:none;flex-direction:column;gap:14px" hidden>
+          <div class="field">
+            <label for="setup-password">Create master password</label>
+            <input id="setup-password" type="password" autocomplete="new-password" placeholder="Choose a master password" autofocus>
+          </div>
+          <div class="field">
+            <label for="setup-confirm">Confirm master password</label>
+            <input id="setup-confirm" type="password" autocomplete="new-password" placeholder="Type it again">
+          </div>
+          <p class="err" id="setup-error" role="alert">Those passwords do not match.</p>
+          <button class="btn btn-primary" type="submit" style="width:100%">Create vault and unlock</button>
+        </form>
+        <div class="unlock-note">
+          <span class="status-dot" style="margin-top:5px"></span>
+          <span id="serving-note"><b>Endpoint still live</b> at vault.local:8443. Agents can still fetch keys while this screen is sealed. Auto-seal is set to 15 minutes.</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <span class="meta">3 attempts left before a wait</span>
+          <a href="settings.html" class="meta" style="color:var(--primary)">Forgot it? Use your recovery phrase</a>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+<script src="app.js"></script>
+<script>
+(function(){
+  var card=document.getElementById('unlock-card'),
+      unlockForm=document.getElementById('unlock-form'),
+      setupForm=document.getElementById('setup-form'),
+      pw=document.getElementById('master-password'),
+      unlockErr=document.getElementById('unlock-error'),
+      setupPw=document.getElementById('setup-password'),
+      setupConfirm=document.getElementById('setup-confirm'),
+      setupErr=document.getElementById('setup-error'),
+      servingNote=document.getElementById('serving-note'),
+      pill=document.getElementById('pill-label');
+
+  function shake(errEl,msg){
+    if(msg)errEl.textContent=msg;
+    errEl.classList.add('show');
+    card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+  }
+  function errText(e,fallback){
+    return e && e.error ? String(e.error) : fallback;
+  }
+  function applyState(state){
+    var port=(state && (state.port||(state.settings&&state.settings.port)))||8443;
+    if(pill)pill.textContent='vault.local:'+port;
+    var mins=state&&state.settings?state.settings.autoSealMins:null;
+    var sealText=(mins===0||mins===null||mins===undefined)?'Auto-seal follows your settings.':'Auto-seal is set to '+mins+' minutes.';
+    if(state && state.serving){
+      servingNote.innerHTML='<b>Endpoint still live</b> at vault.local:'+window.esc(port)+'. Agents can still fetch keys while this screen is sealed. '+window.esc(sealText);
+    }else if(state){
+      servingNote.innerHTML='<b>Endpoint not serving right now</b> at vault.local:'+window.esc(port)+'. Unlock the vault to manage it here. '+window.esc(sealText);
+    }
+    if(state && state.needsSetup){
+      document.getElementById('unlock-title').textContent='Create your vault';
+      document.getElementById('unlock-lede').textContent='This is the first run. Pick a master password to create the vault and unlock it.';
+      unlockForm.hidden=true; unlockForm.style.display='none';
+      setupForm.hidden=false; setupForm.style.display='flex';
+      if(setupPw)setupPw.focus();
+    }
+  }
+
+  window.latchCall('getState',{}).then(function(state){
+    applyState(state);
+    if(state && state.exists && !state.uiLocked && !state.needsSetup){
+      window.latchGo('secrets.html');
+    }
+  }).catch(function(e){
+    servingNote.textContent='Could not reach the vault yet. '+(e&&e.error?String(e.error):'');
+  });
+
+  unlockForm.addEventListener('submit',function(ev){
+    ev.preventDefault();
+    unlockErr.classList.remove('show');
+    window.latchCall('unlock',{password:pw.value}).then(function(){
+      window.latchGo('secrets.html');
+    }).catch(function(e){
+      var msg=errText(e,'That did not unlock it. Check the password and try again.');
+      shake(unlockErr,msg==='wrong password'?'That did not unlock it. Check the password and try again.':msg);
+      pw.select();
+    });
+  });
+
+  setupForm.addEventListener('submit',function(ev){
+    ev.preventDefault();
+    setupErr.classList.remove('show');
+    if(!setupPw.value){shake(setupErr,'Pick a master password first.');setupPw.focus();return;}
+    if(setupPw.value!==setupConfirm.value){shake(setupErr,'Those passwords do not match.');setupConfirm.select();return;}
+    window.latchCall('setup',{password:setupPw.value}).then(function(){
+      window.latchGo('secrets.html');
+    }).catch(function(e){
+      shake(setupErr,errText(e,'Could not create the vault. Try again.'));
+    });
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,512 @@
+mod core;
+mod mcp;
+mod server;
+mod tray;
+
+use core::Core;
+use gtk4::prelude::*;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use webkit6::prelude::*;
+
+const LOGIN_HTML: &str = include_str!("../web/login.html");
+const SECRETS_HTML: &str = include_str!("../web/secrets.html");
+const AGENTS_HTML: &str = include_str!("../web/agents.html");
+const SETTINGS_HTML: &str = include_str!("../web/settings.html");
+const INDEX_HTML: &str = include_str!("../web/index.html");
+const APP_CSS: &str = include_str!("../web/app.css");
+const APP_JS: &str = include_str!("../web/app.js");
+
+static BACKGROUND: AtomicBool = AtomicBool::new(false);
+
+struct ServerCtl {
+    flag: Arc<AtomicBool>,
+    port: u16,
+}
+
+fn start_server(core: Arc<Core>, port: u16) -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    let f = flag.clone();
+    std::thread::spawn(move || server::run(core, port, f));
+    flag
+}
+
+fn restart_server(ctl: &Arc<Mutex<ServerCtl>>, core: Arc<Core>, new_port: u16) {
+    let old_flag = {
+        let guard = ctl.lock().unwrap();
+        guard.flag.store(true, Ordering::Relaxed);
+        guard.flag.clone()
+    };
+    let _ = old_flag;
+    let ctl2 = ctl.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let flag = start_server(core.clone(), new_port);
+        let mut guard = ctl2.lock().unwrap();
+        guard.flag = flag;
+        guard.port = new_port;
+    });
+}
+
+fn eval_result(view: &webkit6::WebView, id: i64, ok: bool, payload: &Value) {
+    let payload_string = payload.to_string();
+    let js = format!(
+        "window.__latchResult({}, {}, {})",
+        id,
+        if ok { "true" } else { "false" },
+        serde_json::to_string(&payload_string).unwrap_or_else(|_| "\"{}\"".to_string())
+    );
+    view.evaluate_javascript(&js, None, None, None::<&gtk4::gio::Cancellable>, |_| {});
+}
+
+fn build_window(
+    app: &gtk4::Application,
+    core: Arc<Core>,
+    tray_rx: std::sync::mpsc::Receiver<String>,
+    webhook_rx: std::sync::mpsc::Receiver<(i64, bool, Value)>,
+    webhook_tx: std::sync::mpsc::Sender<(i64, bool, Value)>,
+    ctl: Arc<Mutex<ServerCtl>>,
+) {
+    let window = gtk4::ApplicationWindow::builder()
+        .application(app)
+        .title("Latch")
+        .default_width(1180)
+        .default_height(800)
+        .build();
+
+    let context = webkit6::WebContext::new();
+    if let Some(manager) = context.security_manager() {
+        manager.register_uri_scheme_as_secure("latch");
+        manager.register_uri_scheme_as_cors_enabled("latch");
+    }
+    context.register_uri_scheme("latch", move |request: &webkit6::URISchemeRequest| {
+        let uri = request.uri().map(|u| u.to_string()).unwrap_or_default();
+        let file = uri
+            .strip_prefix("latch://app/")
+            .or_else(|| uri.strip_prefix("latch://app"))
+            .unwrap_or("")
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let (bytes, kind): (&[u8], Option<&str>) = match file.as_str() {
+            "login.html" | "" => (LOGIN_HTML.as_bytes(), Some("text/html")),
+            "secrets.html" => (SECRETS_HTML.as_bytes(), Some("text/html")),
+            "agents.html" => (AGENTS_HTML.as_bytes(), Some("text/html")),
+            "settings.html" => (SETTINGS_HTML.as_bytes(), Some("text/html")),
+            "index.html" => (INDEX_HTML.as_bytes(), Some("text/html")),
+            "app.css" => (APP_CSS.as_bytes(), Some("text/css")),
+            "app.js" => (APP_JS.as_bytes(), Some("text/javascript")),
+            _ => (&[][..], None),
+        };
+        let stream = gtk4::gio::MemoryInputStream::from_bytes(&gtk4::glib::Bytes::from_static(bytes));
+        let response = webkit6::URISchemeResponse::new(&stream, bytes.len() as i64);
+        if let Some(kind) = kind {
+            response.set_content_type(kind);
+        } else {
+            response.set_status(404, None);
+        }
+        let headers =
+            webkit6::soup::MessageHeaders::new(webkit6::soup::MessageHeadersType::Response);
+        headers.append("Cache-Control", "no-store");
+        headers.append(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
+        );
+        response.set_http_headers(headers);
+        request.finish_with_response(&response);
+    });
+
+    let content = webkit6::UserContentManager::new();
+    content.register_script_message_handler("latch", None);
+
+    let webview = webkit6::WebView::builder()
+        .web_context(&context)
+        .user_content_manager(&content)
+        .build();
+    {
+        let view = webview.clone();
+        let core2 = core.clone();
+        let ctl2 = ctl.clone();
+        content.connect_script_message_received(Some("latch"), move |_, value| {
+            let raw = value.to_str().to_string();
+            let Ok(message) = serde_json::from_str::<Value>(&raw) else {
+                return;
+            };
+            let id = message.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+            let action = message.get("action").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let payload = message.get("payload").cloned().unwrap_or_else(|| json!({}));
+
+            if action == "testWebhook" {
+                let core3 = core2.clone();
+                let tx = webhook_tx.clone();
+                std::thread::spawn(move || {
+                    let (ok, result) = match core3.handle_action(&action, &payload) {
+                        Ok(v) => (true, v),
+                        Err(e) => (false, json!({"error": e})),
+                    };
+                    let _ = tx.send((id, ok, result));
+                });
+                return;
+            }
+
+            let (ok, result) = match core2.handle_action(&action, &payload) {
+                Ok(v) => (true, v),
+                Err(e) => (false, json!({"error": e})),
+            };
+            if ok && action == "restartListener" {
+                let new_port = core2.port();
+                restart_server(&ctl2, core2.clone(), new_port);
+            }
+            eval_result(&view, id, ok, &result);
+        });
+    }
+
+    window.set_child(Some(&webview));
+    window.connect_close_request(|window| {
+        window.set_visible(false);
+        gtk4::glib::Propagation::Stop
+    });
+
+    let initial = if !core.exists() || core.ui_locked() {
+        "latch://app/login.html"
+    } else {
+        "latch://app/secrets.html"
+    };
+    webview.load_uri(initial);
+
+    // tray notes arrive here: present the window, load a page, or quit
+    {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let rx = Rc::new(RefCell::new(tray_rx));
+        let wh_rx = Rc::new(RefCell::new(webhook_rx));
+        let win2 = window.clone();
+        let view2 = webview.clone();
+        let app2 = app.clone();
+        gtk4::glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
+            loop {
+                match wh_rx.borrow().try_recv() {
+                    Ok((id, ok, result)) => eval_result(&view2, id, ok, &result),
+                    Err(_) => break,
+                }
+            }
+            loop {
+                match rx.borrow().try_recv() {
+                    Ok(msg) => {
+                        if msg == "quit" {
+                            app2.quit();
+                            return gtk4::glib::ControlFlow::Break;
+                        }
+                        if let Some(page) = msg.strip_prefix("present:") {
+                            win2.present();
+                            view2.load_uri(page);
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        return gtk4::glib::ControlFlow::Break
+                    }
+                }
+            }
+            gtk4::glib::ControlFlow::Continue
+        });
+    }
+
+    if !BACKGROUND.load(Ordering::Relaxed) {
+        window.present();
+    }
+}
+
+fn arg_value(args: &[String], flag: &str) -> Option<String> {
+    let mut iter = args.iter();
+    while let Some(a) = iter.next() {
+        if a == flag {
+            return iter.next().cloned();
+        }
+        if let Some(v) = a.strip_prefix(&format!("{flag}=")) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+fn cli_init(core: &Core) -> i32 {
+    let password = match std::env::var("LATCH_PASSWORD") {
+        Ok(p) if !p.is_empty() => p,
+        _ => {
+            eprintln!("latch init: set LATCH_PASSWORD in the environment first");
+            return 1;
+        }
+    };
+    match core.setup(&password) {
+        Ok(()) => {
+            println!("vault created at {}", core.dir().display());
+            0
+        }
+        Err(e) => {
+            eprintln!("latch init: {e}");
+            1
+        }
+    }
+}
+
+fn cli_secret_set(core: &Core, args: &[String]) -> i32 {
+    let name = match args.get(2) {
+        Some(n) => n.clone(),
+        None => {
+            eprintln!("usage: latch secret set NAME  (value from LATCH_SECRET_VALUE)");
+            return 1;
+        }
+    };
+    let value = match std::env::var("LATCH_SECRET_VALUE") {
+        Ok(v) if !v.is_empty() => v,
+        _ => {
+            eprintln!("latch secret set: set LATCH_SECRET_VALUE first");
+            return 1;
+        }
+    };
+    let group = std::env::var("LATCH_SECRET_GROUP").unwrap_or_else(|_| "apps".to_string());
+    core.force_unlock_ui_for_cli();
+    match core.add_secret(&name, &value, &group) {
+        Ok(_) => {
+            println!("saved {name}");
+            0
+        }
+        Err(e) => {
+            eprintln!("latch secret set: {e}");
+            1
+        }
+    }
+}
+
+fn cli_agent_create(core: &Core, args: &[String]) -> i32 {
+    let name = match args.get(2) {
+        Some(n) => n.clone(),
+        None => {
+            eprintln!("usage: latch agent create NAME --secrets A,B [--role TEXT]");
+            return 1;
+        }
+    };
+    let secrets = arg_value(args, "--secrets").unwrap_or_default();
+    let scopes: Vec<String> = secrets.split(',').map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty()).collect();
+    let role = arg_value(args, "--role").unwrap_or_default();
+    core.force_unlock_ui_for_cli();
+    match core.create_agent(&name, &role, scopes) {
+        Ok(_) => {
+            println!("agent {name} created, credential stored for the latch-mcp helper");
+            0
+        }
+        Err(e) => {
+            eprintln!("latch agent create: {e}");
+            1
+        }
+    }
+}
+
+fn cli_agent_action(core: &Core, args: &[String], action: &str) -> i32 {
+    let agent_name = match args.get(2) {
+        Some(n) => n.clone(),
+        None => {
+            eprintln!("usage: latch agent {action} NAME");
+            return 1;
+        }
+    };
+    core.force_unlock_ui_for_cli();
+    let state = core.snapshot();
+    let id = state
+        .get("agents")
+        .and_then(|a| a.as_array())
+        .and_then(|list| list.iter().find(|a| a.get("name").and_then(|n| n.as_str()) == Some(agent_name.as_str())))
+        .and_then(|a| a.get("id").and_then(|i| i.as_str()).map(|s| s.to_string()));
+    let Some(id) = id else {
+        eprintln!("latch agent {action}: no agent named {agent_name}");
+        return 1;
+    };
+    match core.agent_action(&id, action) {
+        Ok(_) => {
+            println!("agent {agent_name}: {action} done");
+            0
+        }
+        Err(e) => {
+            eprintln!("latch agent {action}: {e}");
+            1
+        }
+    }
+}
+
+fn cli_connect(core: &Core, args: &[String]) -> i32 {
+    let agent_name = arg_value(args, "--agent").unwrap_or_default();
+    let client = arg_value(args, "--client").unwrap_or_else(|| "OpenCode".to_string());
+    core.force_unlock_ui_for_cli();
+    let state = core.snapshot();
+    let id = state
+        .get("agents")
+        .and_then(|a| a.as_array())
+        .and_then(|list| list.iter().find(|a| a.get("name").and_then(|n| n.as_str()) == Some(agent_name.as_str())))
+        .and_then(|a| a.get("id").and_then(|i| i.as_str()).map(|s| s.to_string()));
+    let Some(id) = id else {
+        eprintln!("latch connect: no agent named {agent_name}");
+        return 1;
+    };
+    match core.connect_agent(&id, &client) {
+        Ok(v) => {
+            println!("{}", v.get("note").and_then(|n| n.as_str()).unwrap_or("connected"));
+            println!("{}", v.get("snippet").and_then(|n| n.as_str()).unwrap_or(""));
+            0
+        }
+        Err(e) => {
+            eprintln!("latch connect: {e}");
+            1
+        }
+    }
+}
+
+fn cli_status(core: &Core) -> i32 {
+    let s = core.snapshot();
+    println!(
+        "exists={} serving={} uiLocked={} port={}",
+        s.get("exists").and_then(|v| v.as_bool()).unwrap_or(false),
+        s.get("serving").and_then(|v| v.as_bool()).unwrap_or(false),
+        s.get("uiLocked").and_then(|v| v.as_bool()).unwrap_or(true),
+        core.port()
+    );
+    println!("data dir: {}", core.dir().display());
+    0
+}
+
+fn systemd_unit_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home).join(".config/systemd/user/latch.service")
+}
+
+fn run_systemctl(args: &[&str]) -> bool {
+    match std::process::Command::new("systemctl").args(args).status() {
+        Ok(st) => st.success(),
+        Err(_) => false,
+    }
+}
+
+fn install_autostart() -> i32 {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("latch"));
+    let exe_s = exe.to_string_lossy().to_string();
+    let unit_path = systemd_unit_path();
+    let unit = format!(
+        "[Unit]\nDescription=Latch personal secret vault\nAfter=default.target\n\n[Service]\nExecStart={exe_s} --background\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n"
+    );
+    if let Some(parent) = unit_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::write(&unit_path, &unit).is_ok() && run_systemctl(&["--user", "daemon-reload"]) {
+        if run_systemctl(&["--user", "enable", "--now", "latch.service"]) {
+            println!("latch will start at login (systemd user service: latch.service)");
+            return 0;
+        }
+    }
+    // fallback: XDG autostart desktop entry, no systemd needed
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let desktop_dir = PathBuf::from(&home).join(".config/autostart");
+    let _ = std::fs::create_dir_all(&desktop_dir);
+    let desktop = format!(
+        "[Desktop Entry]\nType=Application\nName=Latch\nComment=Personal secret vault service\nExec={exe_s} --background\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+    );
+    if std::fs::write(desktop_dir.join("latch.desktop"), desktop).is_ok() {
+        println!("latch will start at login (autostart desktop entry)");
+        0
+    } else {
+        eprintln!("latch install: could not install autostart");
+        1
+    }
+}
+
+fn uninstall_autostart() -> i32 {
+    let _ = std::process::Command::new("systemctl")
+        .args(["--user", "disable", "--now", "latch.service"])
+        .status();
+    let _ = std::fs::remove_file(systemd_unit_path());
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let _ = std::fs::remove_file(PathBuf::from(&home).join(".config/autostart/latch.desktop"));
+    let _ = run_systemctl(&["--user", "daemon-reload"]);
+    println!("latch autostart removed");
+    0
+}
+
+fn run_gui(
+    core: Arc<Core>,
+    ctl: Arc<Mutex<ServerCtl>>,
+    tray_rx: std::sync::mpsc::Receiver<String>,
+    webhook_rx: std::sync::mpsc::Receiver<(i64, bool, Value)>,
+    webhook_tx: std::sync::mpsc::Sender<(i64, bool, Value)>,
+) -> i32 {
+    let app = gtk4::Application::builder()
+        .application_id("io.github.ariswift.latch")
+        .build();
+    let core2 = core.clone();
+    let ctl2 = ctl.clone();
+    let rx_cell = std::cell::RefCell::new(Some((tray_rx, webhook_rx, webhook_tx)));
+    app.connect_activate(move |app| {
+        let (rx, wh_rx, wh_tx) = rx_cell.borrow_mut().take().expect("window built once");
+        build_window(app, core2.clone(), rx, wh_rx, wh_tx, ctl2.clone());
+    });
+    use gtk4::gio::prelude::ApplicationExtManual;
+    let argv: Vec<String> = std::env::args()
+        .filter(|a| a != "--background" && a != "daemon")
+        .collect();
+    let status = app.run_with_args(&argv);
+    gtk4::glib::ExitCode::get(&status) as i32
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let first = args.first().cloned().unwrap_or_default();
+    match first.as_str() {
+        "mcp" => {
+            let agent = arg_value(&args, "--agent").unwrap_or_else(|| "ethel".to_string());
+            std::process::exit(mcp::run_stdio(agent));
+        }
+        "install" => std::process::exit(install_autostart()),
+        "uninstall" => std::process::exit(uninstall_autostart()),
+        _ => {}
+    }
+
+    let core = Arc::new(Core::new(core::data_dir()));
+
+    match first.as_str() {
+        "init" => std::process::exit(cli_init(&core)),
+        "status" => std::process::exit(cli_status(&core)),
+        "secret" if args.get(1).map(|s| s.as_str()) == Some("set") => {
+            std::process::exit(cli_secret_set(&core, &args))
+        }
+        "agent" if args.get(1).map(|s| s.as_str()) == Some("create") => {
+            std::process::exit(cli_agent_create(&core, &args))
+        }
+        "agent" if matches!(args.get(1).map(|s| s.as_str()), Some("pause") | Some("resume") | Some("rotate")) => {
+            let action = args[1].clone();
+            std::process::exit(cli_agent_action(&core, &args, &action))
+        }
+        "connect" => std::process::exit(cli_connect(&core, &args)),
+        "serve" => {
+            // headless daemon only (no window, no tray), used for tests and servers
+            let _flag = start_server(core.clone(), core.port());
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
+        _ => {}
+    }
+
+    if args.iter().any(|a| a == "--background" || a == "daemon") {
+        BACKGROUND.store(true, Ordering::Relaxed);
+    }
+
+    let port = core.port();
+    let flag = start_server(core.clone(), port);
+    let ctl = Arc::new(Mutex::new(ServerCtl { flag, port }));
+    let (tray_tx, tray_rx) = std::sync::mpsc::channel::<String>();
+    let (wh_tx, wh_rx) = std::sync::mpsc::channel::<(i64, bool, Value)>();
+    tray::spawn(core.clone(), tray_tx);
+    let code = run_gui(core, ctl, tray_rx, wh_rx, wh_tx);
+    std::process::exit(code);
+}
