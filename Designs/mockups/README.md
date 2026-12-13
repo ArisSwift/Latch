@@ -10,7 +10,7 @@ and `../vault_settings_endpoint`, using the colours and motion from
 | --- | --- | --- |
 | `01-vault-login.html` | Vault login (new) | Was not in the originals. Sealed state drawn inside the app window, same rail dimmed behind it. |
 | `02-secrets.html` | Secrets grid | Was `secret_vault`. Reveal, copy, filters and test serve all work in the mockup. |
-| `03-agents.html` | Agents and tokens | Was `agent_access_tokens`. Pause, rotate, copy and filters work. Connect panel added 2026-12-13: pick an agent and a client, Latch writes a token-free config snippet pointing at the `latch-mcp` helper. The token lives in a private store only the helper reads, never in the client config, so the agent cannot read it into chat by accident. |
+| `03-agents.html` | Agents and tokens | Was `agent_access_tokens`. Pause, rotate, copy and filters work. Connect panel added 2026-12-13: pick an agent and a client, Latch writes a token-free config snippet pointing at the `latch-mcp` helper. The token lives in a private store only the helper reads, never in the client config, so the agent cannot read it into chat by accident. Create Agent form added later the same day: the top button is now Create Agent and opens a working form (name, purpose, which secrets it may read) that adds a real card to the grid and offers the new agent in the Connect panel. |
 | `04-settings.html` | Settings and endpoint | Was `vault_settings_endpoint`. Toggles, webhook test and kill switch work. Seal now jumps to the login screen. |
 | `index.html` | Board | Links to all four. |
 | `latch.css` | Shared styles | Vanilla CSS only. |

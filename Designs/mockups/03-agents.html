@@ -29,7 +29,7 @@
         <div class="stats">
           <div class="stat"><b id="stat-active">3</b><span>Active tokens</span></div><div class="stat-div"></div>
           <div class="stat"><b>406</b><span>Calls today</span></div>
-          <button class="btn btn-primary" type="button" data-toast="Issue Token drawer lives on this screen in the real app">+ Issue Token</button>
+          <button class="btn btn-primary" type="button" id="open-create-btn">+ Create Agent</button>
         </div>
       </div>
 
@@ -82,6 +82,45 @@
         </div>
       </section>
 
+      <section class="card" id="create-agent-panel" hidden aria-labelledby="create-title">
+        <form id="create-agent-form" style="display:flex;flex-direction:column;gap:16px">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title sans" id="create-title">Create a new agent</h2>
+              <p class="card-sub">Give it a name and pick exactly which secrets it may read. It gets its own token, created by Latch, and you connect it with the panel above.</p>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="new-agent-name">Agent name</label>
+              <input id="new-agent-name" type="text" required placeholder="ethel" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="new-agent-role">What is it for</label>
+              <input id="new-agent-role" type="text" placeholder="My coding assistant" autocomplete="off">
+            </div>
+          </div>
+          <fieldset style="border:none;margin:0;padding:0">
+            <legend class="meta" style="font-weight:700;margin-bottom:8px">Secrets this agent may read</legend>
+            <div class="pill-row">
+              <label class="pill pill-scope" style="cursor:pointer"><input type="checkbox" name="new-agent-secret" value="OPENAI_API_KEY"> OPENAI_API_KEY</label>
+              <label class="pill pill-scope" style="cursor:pointer"><input type="checkbox" name="new-agent-secret" value="ANTHROPIC_API_KEY"> ANTHROPIC_API_KEY</label>
+              <label class="pill pill-scope" style="cursor:pointer"><input type="checkbox" name="new-agent-secret" value="GITHUB_PAT_PERSONAL"> GITHUB_PAT_PERSONAL</label>
+              <label class="pill pill-scope" style="cursor:pointer"><input type="checkbox" name="new-agent-secret" value="TELEGRAM_BOT_TOKEN"> TELEGRAM_BOT_TOKEN</label>
+              <label class="pill pill-scope" style="cursor:pointer"><input type="checkbox" name="new-agent-secret" value="SUPABASE_SERVICE_ROLE"> SUPABASE_SERVICE_ROLE</label>
+              <label class="pill pill-scope" style="cursor:pointer"><input type="checkbox" name="new-agent-secret" value="HOME_ASSISTANT_TOKEN"> HOME_ASSISTANT_TOKEN</label>
+            </div>
+          </fieldset>
+          <div class="card-foot" style="margin-top:0">
+            <span class="meta">Real build: token is created here and stored by the helper, never shown in chat</span>
+            <span class="actions">
+              <button class="btn btn-secondary btn-sm" type="button" id="cancel-create-btn">Cancel</button>
+              <button class="btn btn-primary btn-sm" type="submit">Create agent</button>
+            </span>
+          </div>
+        </form>
+      </section>
+
       <section class="grid-2" id="agents-grid" aria-label="Agent bearer tokens"></section>
 
       <section class="log-card rise" style="--d:220ms" aria-label="Recent serve log">
@@ -105,6 +144,7 @@
   ];
   var revealed={},status='all',query='',toast=document.getElementById('toast'),grid=document.getElementById('agents-grid');
   function showToast(m){toast.textContent=m;toast.classList.add('show');clearTimeout(window._t);window._t=setTimeout(function(){toast.classList.remove('show')},2000);}
+  function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
   function render(){
     document.getElementById('stat-active').textContent=agents.filter(function(a){return a.status==='active'}).length;
     var list=agents.filter(function(a){
@@ -171,6 +211,44 @@
     var t=document.getElementById('connect-snippet').textContent;
     if(navigator.clipboard)navigator.clipboard.writeText(t).catch(function(){});
     showToast('Copied config snippet');
+  });
+
+  // Create agent: opens the form, adds a real card to the grid, offers it in Connect
+  var createPanel=document.getElementById('create-agent-panel'), createForm=document.getElementById('create-agent-form');
+  document.getElementById('open-create-btn').addEventListener('click',function(){
+    createPanel.hidden=false;
+    createPanel.scrollIntoView({behavior:'smooth',block:'center'});
+    document.getElementById('new-agent-name').focus();
+  });
+  document.getElementById('cancel-create-btn').addEventListener('click',function(){
+    createPanel.hidden=true; createForm.reset();
+  });
+  createForm.addEventListener('submit',function(e){
+    e.preventDefault();
+    var name=document.getElementById('new-agent-name').value.trim();
+    var role=document.getElementById('new-agent-role').value.trim()||'Custom personal agent';
+    var scopes=[];
+    createForm.querySelectorAll('input[name="new-agent-secret"]:checked').forEach(function(c){scopes.push(c.value);});
+    if(!name){showToast('Give the agent a name first');return;}
+    if(scopes.length===0){showToast('Pick at least one secret this agent may read');return;}
+    if(agents.some(function(a){return a.name.toLowerCase()===name.toLowerCase();})){showToast(name+' already exists');return;}
+    var r=Math.random().toString(36).slice(2,6);
+    agents.unshift({
+      id:'a'+Date.now(), name:esc(name), role:esc(role),
+      token:'ltc_agent_'+r+'82c1f09a33d4b71'+r, masked:'ltc_agent_'+r+'••••••••••••'+r,
+      status:'active', scopes:scopes, lastSeen:'just now', calls:0
+    });
+    status='all'; query=''; document.getElementById('agent-search').value='';
+    document.querySelectorAll('.status-tab').forEach(function(x){x.setAttribute('aria-pressed',x.dataset.status==='all'?'true':'false');});
+    render();
+    var sel=document.getElementById('connect-agent');
+    if(!Array.prototype.some.call(sel.options,function(o){return o.text===name;})){
+      var opt=document.createElement('option'); opt.textContent=name; sel.appendChild(opt);
+    }
+    sel.value=name;
+    createForm.reset(); createPanel.hidden=true;
+    showToast('Created '+name+'. Use Connect above to hand it to a client.');
+    document.getElementById('connect-card').scrollIntoView({behavior:'smooth',block:'center'});
   });
   render();
 })();
