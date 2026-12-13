@@ -1,4 +1,4 @@
-use crate::core::{credential_path, data_dir, read_port};
+use crate::core::{credential_path, data_dir, read_port, scrub_secret_forms};
 use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
 use std::time::Duration;
@@ -71,14 +71,6 @@ fn read_capped(mut pipe: impl Read + Send + 'static, cap: usize) -> std::thread:
         }
         (buf, truncated)
     })
-}
-
-fn redact(text: &str, secret: &str, secret_name: &str) -> String {
-    if secret.is_empty() {
-        text.to_string()
-    } else {
-        text.replace(secret, &format!("[secret:{secret_name}]"))
-    }
 }
 
 struct McpClient {
@@ -251,14 +243,19 @@ impl McpClient {
             stderr_text.push_str("\n[output truncated]");
         }
         let exit_code = status.and_then(|s| s.code());
+        // one combined buffer, scrubbed whole before anything returns, so a
+        // value split across streams or lines is still caught
+        let combined = format!("{stdout_text}{stderr_text}");
+        let scrubbed = scrub_secret_forms(&combined, &secret);
         let result = json!({
             "secret": secret_name,
             "env_var": env_var,
             "exit_code": exit_code,
             "timed_out": timed_out,
             "truncated": truncated,
-            "stdout": redact(&stdout_text, &secret, secret_name),
-            "stderr": redact(&stderr_text, &secret, secret_name),
+            "output": scrubbed.clone(),
+            "stdout": scrubbed,
+            "stderr": "",
         });
         tool_text(result.to_string(), timed_out || exit_code != Some(0))
     }

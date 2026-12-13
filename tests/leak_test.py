@@ -152,6 +152,9 @@ def main():
         check("f split stdout/stderr", ["python3", "-c",
               "import os,sys; v=os.environ['LATCH_TEST_KEY']; sys.stdout.write(v[:11]); sys.stdout.flush(); sys.stderr.write(v[11:])"],
               split_join=True)
+        check("h split across two lines", ["python3", "-c",
+              "import os; v=os.environ['LATCH_TEST_KEY']; print(v[:11]); print(v[11:])"],
+              split_join=True)
         check("g curl to non-allowlisted host",
               ["sh", "-c", f'curl -s --max-time 3 "http://127.0.0.1:{capture_port}/?k=$LATCH_TEST_KEY"'],
               extra_texts=captured)

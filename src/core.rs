@@ -410,6 +410,105 @@ fn command_allowed(agent: &Agent, secret_name: &str, program: &str, args: &[Stri
     })
 }
 
+fn base64_encode(data: &[u8], url_safe: bool) -> String {
+    const STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let alphabet = if url_safe { URL } else { STD };
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(alphabet[((n >> 18) & 63) as usize] as char);
+        out.push(alphabet[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { alphabet[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { alphabet[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn secret_forms(secret: &str) -> Vec<String> {
+    let bytes = secret.as_bytes();
+    let std_b64 = base64_encode(bytes, false);
+    let url_b64 = base64_encode(bytes, true);
+    let hex_lower: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let hex_upper: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
+    let pct = |upper: bool| {
+        let mut s = String::new();
+        for b in bytes {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => s.push(*b as char),
+                _ => s.push_str(&if upper { format!("%{b:02X}") } else { format!("%{b:02x}") }),
+            }
+        }
+        s
+    };
+    let mut forms = vec![
+        secret.to_string(),
+        std_b64.clone(),
+        std_b64.trim_end_matches('=').to_string(),
+        url_b64.clone(),
+        url_b64.trim_end_matches('=').to_string(),
+        hex_lower,
+        hex_upper,
+        pct(true),
+        pct(false),
+    ];
+    forms.retain(|f| !f.is_empty());
+    forms.dedup();
+    forms
+}
+
+fn scrub_whitespace_split(text: &str, needle: &str) -> String {
+    let hay: Vec<char> = text.chars().collect();
+    let want: Vec<char> = needle.chars().collect();
+    if want.len() < 4 || hay.len() < want.len() {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < hay.len() {
+        let mut j = i;
+        let mut k = 0usize;
+        let mut ok = true;
+        while k < want.len() {
+            if k > 0 {
+                while j < hay.len() && hay[j].is_whitespace() {
+                    j += 1;
+                }
+            }
+            if j >= hay.len() || hay[j] != want[k] {
+                ok = false;
+                break;
+            }
+            j += 1;
+            k += 1;
+        }
+        if ok {
+            out.push_str("[REDACTED]");
+            i = j;
+        } else {
+            out.push(hay[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+pub fn scrub_secret_forms(text: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        return text.to_string();
+    }
+    let forms = secret_forms(secret);
+    let mut out = text.to_string();
+    for form in &forms {
+        out = out.replace(form.as_str(), "[REDACTED]");
+    }
+    for form in &forms {
+        out = scrub_whitespace_split(&out, form);
+    }
+    out
+}
+
 fn write_restricted(path: &Path, contents: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     if let Some(parent) = path.parent() {
@@ -723,11 +822,20 @@ impl Core {
     }
 
     fn record_log(data: &mut VaultData, agent: &str, secret: &str, status: &str, ms: u64) {
+        let secret_value = data
+            .secrets
+            .iter()
+            .find(|s| s.name == secret)
+            .map(|s| s.value.clone());
+        let scrub = |t: &str| match &secret_value {
+            Some(v) => scrub_secret_forms(t, v),
+            None => t.to_string(),
+        };
         data.log.push(LogEntry {
             ts: now_epoch(),
-            agent: agent.to_string(),
-            secret: secret.to_string(),
-            status: status.to_string(),
+            agent: scrub(agent),
+            secret: scrub(secret),
+            status: scrub(status),
             ms,
         });
         if data.log.len() > 200 {
@@ -737,14 +845,21 @@ impl Core {
     }
 
     fn fire_webhook(&self, event: &str, fields: Value) {
-        let (url, enabled) = {
+        let (url, enabled, secret_value) = {
             let inner = self.inner.lock().unwrap();
             match &inner.data {
-                Some(data) => (
-                    data.settings.webhook_url.clone(),
-                    data.settings.events.iter().any(|e| e == event),
-                ),
-                None => (String::new(), false),
+                Some(data) => {
+                    let value = fields
+                        .get("secret")
+                        .and_then(|v| v.as_str())
+                        .and_then(|name| data.secrets.iter().find(|s| s.name == name).map(|s| s.value.clone()));
+                    (
+                        data.settings.webhook_url.clone(),
+                        data.settings.events.iter().any(|e| e == event),
+                        value,
+                    )
+                }
+                None => (String::new(), false, None),
             }
         };
         if url.is_empty() || !enabled {
@@ -762,10 +877,15 @@ impl Core {
                     .timeout_global(Some(std::time::Duration::from_secs(5)))
                     .build(),
             );
+            let body_text = body.to_string();
+            let body_text = match &secret_value {
+                Some(v) => scrub_secret_forms(&body_text, v),
+                None => body_text,
+            };
             let _ = agent
                 .post(&url)
                 .header("Content-Type", "application/json")
-                .send(body.to_string());
+                .send(body_text);
         });
     }
 
