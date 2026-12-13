@@ -42,6 +42,46 @@
         </div>
       </div>
 
+      <section class="card rise" style="--d:110ms" id="connect-card" aria-labelledby="connect-title">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title sans" id="connect-title">Connect an agent in one click</h2>
+            <p class="card-sub">Latch writes the client config for you. The token never sits in that config, a small helper program presents it instead, so there is nothing secret for the agent to read out loud by accident.</p>
+          </div>
+          <span class="pill pill-active">No token in config</span>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="connect-agent">Agent</label>
+            <select id="connect-agent">
+              <option selected>research-agent</option>
+              <option>cli-buddy</option>
+              <option>home-bot</option>
+              <option>notes-sync</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="connect-client">Client</label>
+            <select id="connect-client">
+              <option selected>OpenCode</option>
+              <option>Claude</option>
+              <option>Other MCP client</option>
+            </select>
+          </div>
+        </div>
+        <div class="card-foot" style="margin-top:0">
+          <span class="meta">Token stays in a private store only the helper reads at startup</span>
+          <button class="btn btn-primary btn-sm" type="button" id="connect-btn">Connect and write config</button>
+        </div>
+        <div id="connect-result" hidden>
+          <div class="value-box" id="connect-snippet" style="color:var(--text);white-space:pre-wrap"></div>
+          <div class="card-foot" style="margin-top:10px">
+            <span class="meta" id="connect-note"></span>
+            <button class="btn btn-secondary btn-sm" type="button" id="copy-connect">Copy config snippet</button>
+          </div>
+        </div>
+      </section>
+
       <section class="grid-2" id="agents-grid" aria-label="Agent bearer tokens"></section>
 
       <section class="log-card rise" style="--d:220ms" aria-label="Recent serve log">
@@ -84,6 +124,7 @@
         +'<button class="btn btn-secondary btn-sm" type="button" data-a="reveal" data-id="'+a.id+'">'+(on?'Hide':'Reveal')+'</button>'
         +'<button class="btn btn-secondary btn-sm" type="button" data-a="toggle" data-id="'+a.id+'">'+(active?'Pause':'Resume')+'</button>'
         +'<button class="btn btn-secondary btn-sm" type="button" data-a="rotate" data-id="'+a.id+'">Rotate</button>'
+        +'<button class="btn btn-secondary btn-sm" type="button" data-a="connect" data-id="'+a.id+'">Connect</button>'
         +'<button class="btn btn-primary btn-sm" type="button" data-a="copy" data-id="'+a.id+'">Copy</button>'
         +'</div></div>';
       grid.appendChild(card);
@@ -95,11 +136,42 @@
     if(b.dataset.a==='reveal'){revealed[a.id]=!revealed[a.id];render();}
     else if(b.dataset.a==='toggle'){a.status=a.status==='active'?'paused':'active';render();showToast(a.name+' is now '+a.status);}
     else if(b.dataset.a==='rotate'){var r=Math.random().toString(36).slice(2,6);a.token='ltc_agent_'+r+'99f2a81c44b0e912'+r;a.masked='ltc_agent_'+r+'••••••••••••'+r;render();showToast('Rotated token for '+a.name);}
+    else if(b.dataset.a==='connect'){
+      document.getElementById('connect-agent').value=a.name;
+      document.getElementById('connect-card').scrollIntoView({behavior:'smooth',block:'center'});
+      document.getElementById('connect-btn').focus();
+      showToast('Ready to connect '+a.name+' above');
+    }
     else{if(navigator.clipboard)navigator.clipboard.writeText(a.token).catch(function(){});showToast('Copied token for '+a.name);}
   });
   document.getElementById('agent-search').addEventListener('input',function(e){query=e.target.value;render();});
   document.querySelectorAll('.status-tab').forEach(function(t){t.addEventListener('click',function(){status=t.dataset.status;document.querySelectorAll('.status-tab').forEach(function(x){x.setAttribute('aria-pressed',x===t?'true':'false')});render();});});
   document.querySelectorAll('[data-toast]').forEach(function(b){b.addEventListener('click',function(){showToast(b.getAttribute('data-toast'))})});
+
+  // Connect panel: Latch writes a token-free client config, the helper holds the credential
+  document.getElementById('connect-btn').addEventListener('click',function(){
+    var agent=document.getElementById('connect-agent').value;
+    var client=document.getElementById('connect-client').value;
+    var snippet=[
+      '{',
+      '  "mcp": {',
+      '    "latch": {',
+      '      "command": "latch-mcp",',
+      '      "args": ["--agent", "'+agent+'"]',
+      '    }',
+      '  }',
+      '}'
+    ].join('\n');
+    document.getElementById('connect-snippet').textContent=snippet;
+    document.getElementById('connect-note').textContent='Wrote '+client+' config for '+agent+'. No token in this file. The helper reads its credential from a private store at startup.';
+    document.getElementById('connect-result').hidden=false;
+    showToast('Connected '+agent+' in '+client);
+  });
+  document.getElementById('copy-connect').addEventListener('click',function(){
+    var t=document.getElementById('connect-snippet').textContent;
+    if(navigator.clipboard)navigator.clipboard.writeText(t).catch(function(){});
+    showToast('Copied config snippet');
+  });
   render();
 })();
 </script>
