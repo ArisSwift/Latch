@@ -61,6 +61,21 @@ fn eval_result(view: &webkit6::WebView, id: i64, ok: bool, payload: &Value) {
     view.evaluate_javascript(&js, None, None, None::<&gtk4::gio::Cancellable>, |_| {});
 }
 
+fn handle_window_action(win: &gtk4::ApplicationWindow, action: &str, _payload: &Value) {
+    match action {
+        "windowMinimize" => win.minimize(),
+        "windowClose" => win.set_visible(false),
+        "toggleMaximize" => {
+            if win.is_maximized() {
+                win.unmaximize();
+            } else {
+                win.maximize();
+            }
+        }
+        _ => {}
+    }
+}
+
 fn build_window(
     app: &gtk4::Application,
     core: Arc<Core>,
@@ -72,6 +87,7 @@ fn build_window(
     let window = gtk4::ApplicationWindow::builder()
         .application(app)
         .title("Latch")
+        .decorated(false)
         .default_width(1180)
         .default_height(800)
         .build();
@@ -128,6 +144,7 @@ fn build_window(
         .build();
     {
         let view = webview.clone();
+        let win2 = window.clone();
         let core2 = core.clone();
         let ctl2 = ctl.clone();
         content.connect_script_message_received(Some("latch"), move |_, value| {
@@ -138,6 +155,12 @@ fn build_window(
             let id = message.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
             let action = message.get("action").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let payload = message.get("payload").cloned().unwrap_or_else(|| json!({}));
+
+            if matches!(action.as_str(), "windowMinimize" | "windowClose" | "toggleMaximize") {
+                handle_window_action(&win2, &action, &payload);
+                eval_result(&view, id, true, &json!({"ok": true}));
+                return;
+            }
 
             if action == "testWebhook" {
                 let core3 = core2.clone();

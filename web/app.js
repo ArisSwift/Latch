@@ -61,6 +61,20 @@
     window.location.href = page;
   };
 
+  // Custom titlebar controls: minimise, close to tray, and double-click to
+  // maximise. Dragging comes from the CSS app-region on the titlebar.
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('[data-window-action]') : null;
+    if (!b) return;
+    var a = b.getAttribute('data-window-action');
+    if (a === 'minimize') window.latchCall('windowMinimize', {});
+    else if (a === 'close') window.latchCall('windowClose', {});
+  });
+  document.addEventListener('dblclick', function (e) {
+    if (!e.target.closest || !e.target.closest('.titlebar') || e.target.closest('button')) return;
+    window.latchCall('toggleMaximize', {});
+  });
+
   // Styled dropdowns. A custom button and menu are built next to the native
   // select and kept in sync with it, so existing code reading select.value
   // keeps working while the popup itself looks like Latch.
