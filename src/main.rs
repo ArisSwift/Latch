@@ -305,6 +305,135 @@ fn cli_secret_set(core: &Core, args: &[String]) -> i32 {
     }
 }
 
+fn split_cmdline(s: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut has_token = false;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            } else {
+                current.push(c);
+            }
+        } else if in_double {
+            if c == '"' {
+                in_double = false;
+            } else if c == '\\' {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                }
+            } else {
+                current.push(c);
+            }
+        } else if c == '\'' {
+            in_single = true;
+            has_token = true;
+        } else if c == '"' {
+            in_double = true;
+            has_token = true;
+        } else if c == '\\' {
+            if let Some(next) = chars.next() {
+                current.push(next);
+                has_token = true;
+            }
+        } else if c.is_whitespace() {
+            if has_token || !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+                has_token = false;
+            }
+        } else {
+            current.push(c);
+            has_token = true;
+        }
+    }
+    if has_token || !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn cli_secret_allow(core: &Core, args: &[String]) -> i32 {
+    let name = match args.get(2) {
+        Some(n) => n.clone(),
+        None => {
+            eprintln!("usage: latch secret allow NAME --agent A --cmd \"curl https://api.example.com/*\" [--host URLPREFIX]");
+            return 1;
+        }
+    };
+    let agent = arg_value(args, "--agent").unwrap_or_default();
+    let cmd = arg_value(args, "--cmd").unwrap_or_default();
+    let host = arg_value(args, "--host");
+    if agent.is_empty() || cmd.trim().is_empty() {
+        eprintln!("usage: latch secret allow NAME --agent A --cmd \"...\" [--host URLPREFIX]");
+        return 1;
+    }
+    let tokens = split_cmdline(&cmd);
+    if tokens.is_empty() {
+        eprintln!("latch secret allow: empty command");
+        return 1;
+    }
+    let rule = crate::core::CommandRule {
+        secret: name.clone(),
+        program: tokens[0].clone(),
+        args: tokens[1..].to_vec(),
+        host,
+    };
+    core.force_unlock_ui_for_cli();
+    match core.add_command_rule(&agent, rule) {
+        Ok(()) => {
+            println!("allowed {} to run {} with {name}", tokens[0], agent);
+            0
+        }
+        Err(e) => {
+            eprintln!("latch secret allow: {e}");
+            1
+        }
+    }
+}
+
+fn cli_secret_rules(core: &Core, args: &[String]) -> i32 {
+    let name = match args.get(2) {
+        Some(n) => n.clone(),
+        None => {
+            eprintln!("usage: latch secret rules NAME --agent A");
+            return 1;
+        }
+    };
+    let agent = arg_value(args, "--agent").unwrap_or_default();
+    if agent.is_empty() {
+        eprintln!("usage: latch secret rules NAME --agent A");
+        return 1;
+    }
+    core.force_unlock_ui_for_cli();
+    match core.list_command_rules(&agent, &name) {
+        Ok(rules) => {
+            if rules.is_empty() {
+                println!("no commands allowed for {agent} with {name}");
+            }
+            for r in rules {
+                let mut line = r.program.clone();
+                if !r.args.is_empty() {
+                    line.push(' ');
+                    line.push_str(&r.args.join(" "));
+                }
+                if let Some(host) = &r.host {
+                    line.push_str(&format!(" host={host}"));
+                }
+                println!("{}: {}", r.secret, line);
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("latch secret rules: {e}");
+            1
+        }
+    }
+}
+
 fn cli_agent_create(core: &Core, args: &[String]) -> i32 {
     let name = match args.get(2) {
         Some(n) => n.clone(),
@@ -317,7 +446,7 @@ fn cli_agent_create(core: &Core, args: &[String]) -> i32 {
     let scopes: Vec<String> = secrets.split(',').map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty()).collect();
     let role = arg_value(args, "--role").unwrap_or_default();
     core.force_unlock_ui_for_cli();
-    match core.create_agent(&name, &role, scopes) {
+    match core.create_agent(&name, &role, scopes, Vec::new()) {
         Ok(_) => {
             println!("agent {name} created, credential stored for the latch-mcp helper");
             0
@@ -533,6 +662,12 @@ fn main() {
         "status" => std::process::exit(cli_status(&core)),
         "secret" if args.get(1).map(|s| s.as_str()) == Some("set") => {
             std::process::exit(cli_secret_set(&core, &args))
+        }
+        "secret" if args.get(1).map(|s| s.as_str()) == Some("allow") => {
+            std::process::exit(cli_secret_allow(&core, &args))
+        }
+        "secret" if args.get(1).map(|s| s.as_str()) == Some("rules") => {
+            std::process::exit(cli_secret_rules(&core, &args))
         }
         "agent" if args.get(1).map(|s| s.as_str()) == Some("create") => {
             std::process::exit(cli_agent_create(&core, &args))

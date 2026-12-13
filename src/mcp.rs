@@ -1,6 +1,6 @@
 use crate::core::{credential_path, data_dir, read_port};
 use serde_json::{json, Value};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::time::Duration;
 
 fn tool_text(text: String, is_error: bool) -> Value {
@@ -33,6 +33,46 @@ fn default_env_var(secret_name: &str) -> String {
     }
 }
 
+const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+const COMMAND_TIMEOUT_SECS: u64 = 30;
+
+fn url_encode_component(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn read_capped(mut pipe: impl Read + Send + 'static, cap: usize) -> std::thread::JoinHandle<(Vec<u8>, bool)> {
+    std::thread::spawn(move || {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 8192];
+        let mut truncated = false;
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if buf.len() < cap {
+                        let take = (cap - buf.len()).min(n);
+                        buf.extend_from_slice(&chunk[..take]);
+                        if take < n {
+                            truncated = true;
+                        }
+                    } else {
+                        truncated = true;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        (buf, truncated)
+    })
+}
+
 fn redact(text: &str, secret: &str, secret_name: &str) -> String {
     if secret.is_empty() {
         text.to_string()
@@ -61,6 +101,7 @@ impl McpClient {
         let agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(10)))
+                .http_status_as_error(false)
                 .build(),
         );
         let resp = agent
@@ -69,16 +110,25 @@ impl McpClient {
             .call();
         match resp {
             Ok(mut r) => {
+                let status = r.status().as_u16();
                 let body = r.body_mut().read_to_string().map_err(|e| format!("read failed: {e}"))?;
-                Ok(body)
+                if status == 200 {
+                    return Ok(body);
+                }
+                // surface the daemon's own error wording (names and codes only, never values)
+                if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+                    if let Some(msg) = parsed.get("error").and_then(|v| v.as_str()) {
+                        return Err(msg.to_string());
+                    }
+                }
+                Err(match status {
+                    423 => "latch vault is locked; ask Aris to unlock it, then retry".to_string(),
+                    403 => "latch denied this: the agent token is paused or may not read that secret".to_string(),
+                    401 => "latch rejected the agent token; it may have been rotated, ask Aris to reconnect".to_string(),
+                    404 => "latch has no secret with that name".to_string(),
+                    other => format!("latch returned {other}"),
+                })
             }
-            Err(ureq::Error::StatusCode(code)) => Err(match code {
-                423 => "latch vault is locked; ask Aris to unlock it, then retry".to_string(),
-                403 => "latch denied this: the agent token is paused or may not read that secret".to_string(),
-                401 => "latch rejected the agent token; it may have been rotated, ask Aris to reconnect".to_string(),
-                404 => "latch has no secret with that name".to_string(),
-                other => format!("latch returned {other}"),
-            }),
             Err(e) => Err(format!("cannot reach latch at 127.0.0.1:{} ({})", self.port, e)),
         }
     }
@@ -108,9 +158,13 @@ impl McpClient {
         })
     }
 
-    fn fetch_secret_value(&self, secret_name: &str) -> Result<String, String> {
+    fn fetch_secret_value(&self, secret_name: &str, program: &str, args: &[String]) -> Result<String, String> {
         let encoded = secret_name.replace('%', "%25").replace(' ', "%20").replace('#', "%23");
-        let body = self.call(&format!("/{encoded}"))?;
+        let mut path = format!("/{encoded}?program={}", url_encode_component(program));
+        for arg in args {
+            path.push_str(&format!("&arg={}", url_encode_component(arg)));
+        }
+        let body = self.call(&path)?;
         let parsed: Value = serde_json::from_str(&body).map_err(|_| "latch returned an unreadable response".to_string())?;
         parsed
             .get("value")
@@ -142,17 +196,24 @@ impl McpClient {
             return tool_text(json!({"error": format!("invalid env_var '{env_var}'")}).to_string(), true);
         }
 
-        let secret = match self.fetch_secret_value(secret_name) {
+        let secret = match self.fetch_secret_value(secret_name, &command[0], &command[1..]) {
             Ok(v) => v,
             Err(e) => return tool_text(json!({"error": e}).to_string(), true),
         };
 
-        let output = std::process::Command::new(&command[0])
+        // argv executed directly, never through a shell, in a clean
+        // environment: only PATH and the one requested secret are present
+        let mut child = match std::process::Command::new(&command[0])
             .args(&command[1..])
+            .env_clear()
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .env(&env_var, &secret)
-            .output();
-        let output = match output {
-            Ok(o) => o,
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
             Err(e) => {
                 return tool_text(
                     json!({"error": format!("could not run command: {e}")}).to_string(),
@@ -160,15 +221,46 @@ impl McpClient {
                 )
             }
         };
-        let exit_code = output.status.code();
+        let out_thread = read_capped(child.stdout.take().unwrap(), MAX_OUTPUT_BYTES);
+        let err_thread = read_capped(child.stderr.take().unwrap(), MAX_OUTPUT_BYTES);
+        let deadline = std::time::Instant::now() + Duration::from_secs(COMMAND_TIMEOUT_SECS);
+        let mut timed_out = false;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break Some(s),
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        timed_out = true;
+                        let _ = child.kill();
+                        break child.wait().ok();
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break None,
+            }
+        };
+        let (stdout_bytes, out_trunc) = out_thread.join().unwrap_or_default();
+        let (stderr_bytes, err_trunc) = err_thread.join().unwrap_or_default();
+        let truncated = out_trunc || err_trunc;
+        let mut stdout_text = String::from_utf8_lossy(&stdout_bytes).to_string();
+        let mut stderr_text = String::from_utf8_lossy(&stderr_bytes).to_string();
+        if out_trunc {
+            stdout_text.push_str("\n[output truncated]");
+        }
+        if err_trunc {
+            stderr_text.push_str("\n[output truncated]");
+        }
+        let exit_code = status.and_then(|s| s.code());
         let result = json!({
             "secret": secret_name,
             "env_var": env_var,
             "exit_code": exit_code,
-            "stdout": redact(&String::from_utf8_lossy(&output.stdout), &secret, secret_name),
-            "stderr": redact(&String::from_utf8_lossy(&output.stderr), &secret, secret_name),
+            "timed_out": timed_out,
+            "truncated": truncated,
+            "stdout": redact(&stdout_text, &secret, secret_name),
+            "stderr": redact(&stderr_text, &secret, secret_name),
         });
-        tool_text(result.to_string(), exit_code != Some(0))
+        tool_text(result.to_string(), timed_out || exit_code != Some(0))
     }
 
     fn tools_call(&self, params: &Value) -> Value {

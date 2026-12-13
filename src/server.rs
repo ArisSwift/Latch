@@ -114,8 +114,24 @@ fn handle(mut stream: TcpStream, core: Arc<Core>) {
 
     if let Some(name) = path.strip_prefix("/v1/secrets/") {
         let name = url_decode(name);
+        // the MCP helper reports the command it is about to run; the daemon
+        // checks it against this agent and secret allowlist before serving
+        let mut cmd_program: Option<String> = None;
+        let mut cmd_args: Vec<String> = Vec::new();
+        if let Some((_, query)) = raw_path.split_once('?') {
+            for pair in query.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    match url_decode(k).as_str() {
+                        "program" => cmd_program = Some(url_decode(v)),
+                        "arg" => cmd_args.push(url_decode(v)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let command = cmd_program.map(|p| (p, cmd_args));
         let ms = started.elapsed().as_millis() as u64;
-        match core.serve_get(&token, &name, ms) {
+        match core.serve_get(&token, &name, ms, command) {
             Ok(v) => respond(&mut stream, 200, &v.to_string()),
             Err(e) => {
                 let agent = v_agent_label(&core, &token);

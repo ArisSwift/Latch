@@ -112,6 +112,11 @@
         <div class="pill-row" id="agent-secret-picks"></div>
         <p class="meta" style="margin:8px 0 0">New keys you add in Secrets appear here automatically, so you can allow an existing agent to read them any time. No keys picked is fine too, allow them later.</p>
       </fieldset>
+      <div class="field">
+        <label for="agent-commands">Allowed commands for this agent</label>
+        <textarea id="agent-commands" rows="3" placeholder="curl https://api.example.com/*"></textarea>
+        <span class="meta">One command per line, program plus its arguments, * matches anything. Start a line with SECRET_NAME: to allow it for one secret only. Add host=https://api.example.com/* to pin network calls to that host. Empty means no command may use a key yet.</span>
+      </div>
       <div class="card-foot" style="margin-top:0">
         <span class="meta">Real build: token is created here and stored by the helper, never shown in chat</span>
         <span class="actions">
@@ -254,6 +259,36 @@
     showToast('Copied config snippet');
   });
 
+  function rulesToText(rules){
+    return (rules||[]).map(function(r){
+      var parts=[];
+      if(r.secret)parts.push(String(r.secret)+':');
+      parts.push(String(r.program||''));
+      (r.args||[]).forEach(function(a){parts.push(String(a));});
+      if(r.host)parts.push('host='+String(r.host));
+      return parts.join(' ');
+    }).filter(function(l){return l.trim().length>0;}).join('\n');
+  }
+  function parseRules(text){
+    var rules=[];
+    String(text||'').split('\n').forEach(function(line){
+      var trimmed=line.trim();
+      if(!trimmed||trimmed.charAt(0)==='#')return;
+      var toks=trimmed.split(/\s+/);
+      var secret='', host=null, args=[];
+      var first=toks[0], ci=first.indexOf(':');
+      if(ci>0 && first.indexOf('http')!==0){
+        secret=first.slice(0,ci);
+        toks[0]=first.slice(ci+1);
+      }
+      toks.slice(1).forEach(function(t){
+        if(t.indexOf('host=')===0)host=t.slice(5);
+        else args.push(t);
+      });
+      if(toks[0])rules.push({secret:secret,program:toks[0],args:args,host:host});
+    });
+    return rules;
+  }
   function renderSecretPicks(selected){
     var all=((state&&state.secrets)||[]).map(function(s){return s.name});
     (selected||[]).forEach(function(s){if(all.indexOf(s)===-1)all.push(s);});
@@ -273,6 +308,7 @@
     if(agent){
       document.getElementById('new-agent-name').value=agent.name||'';
       document.getElementById('new-agent-role').value=agent.role||'';
+      document.getElementById('agent-commands').value=rulesToText(agent.commandRules||[]);
       renderSecretPicks(agent.scopes||[]);
     }else{
       renderSecretPicks([]);
@@ -296,9 +332,10 @@
     if(!name){showToast('Give the agent a name first');return;}
     var isEdit=!!editingId;
     var editingIdCopy=editingId;
+    var rules=parseRules(document.getElementById('agent-commands').value);
     var call=isEdit
-      ? window.latchCall('editAgent',{id:editingIdCopy,name:name,role:role,scopes:scopes})
-      : window.latchCall('createAgent',{name:name,role:role,scopes:scopes});
+      ? window.latchCall('editAgent',{id:editingIdCopy,name:name,role:role,scopes:scopes,commandRules:rules})
+      : window.latchCall('createAgent',{name:name,role:role,scopes:scopes,commandRules:rules});
     call.then(function(next){
       state=next; render();
       var sel=document.getElementById('connect-agent');

@@ -65,6 +65,17 @@ fn default_group() -> String {
     "apps".to_string()
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandRule {
+    #[serde(default)]
+    pub secret: String,
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Agent {
     pub id: String,
@@ -82,6 +93,8 @@ pub struct Agent {
     pub calls_day: i64,
     #[serde(default)]
     pub last_seen: Option<i64>,
+    #[serde(default)]
+    pub command_rules: Vec<CommandRule>,
 }
 
 fn default_active() -> String {
@@ -337,6 +350,64 @@ fn masked_token(token: &str) -> String {
     let head: String = chars[..14].iter().collect();
     let tail: String = chars[chars.len() - 3..].iter().collect();
     format!("{head}{}{tail}", "•".repeat(12))
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    // * matches any sequence, everything else is literal. Greedy scan with
+    // backtracking to the last star, plenty for short patterns.
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut retry) = (usize::MAX, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = pi;
+            retry = ti;
+            pi += 1;
+        } else if star != usize::MAX {
+            pi = star + 1;
+            retry += 1;
+            ti = retry;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn program_basename(program: &str) -> &str {
+    program.rsplit('/').next().unwrap_or(program)
+}
+
+fn command_allowed(agent: &Agent, secret_name: &str, program: &str, args: &[String]) -> bool {
+    let base = program_basename(program);
+    agent.command_rules.iter().any(|rule| {
+        if !rule.secret.is_empty() && rule.secret != secret_name {
+            return false;
+        }
+        if rule.program != program && program_basename(&rule.program) != base {
+            return false;
+        }
+        if !rule.args.is_empty()
+            && (rule.args.len() != args.len()
+                || rule.args.iter().zip(args.iter()).any(|(pat, arg)| !glob_match(pat, arg)))
+        {
+            return false;
+        }
+        if let Some(host) = &rule.host {
+            let prefix = host.strip_suffix('*').unwrap_or(host.as_str());
+            if !args.iter().any(|a| a.starts_with(prefix)) {
+                return false;
+            }
+        }
+        true
+    })
 }
 
 fn write_restricted(path: &Path, contents: &str) -> Result<(), String> {
@@ -609,6 +680,7 @@ impl Core {
                     "status": a.status,
                     "masked": masked,
                     "fingerprint": fp,
+                    "commandRules": a.command_rules,
                     "callsToday": a.calls_today,
                     "lastSeen": fmt_ago(a.last_seen),
                 })
@@ -777,11 +849,27 @@ impl Core {
         Ok(out)
     }
 
+    fn validate_rules(&self, scopes: &[String], rules: Vec<CommandRule>) -> Result<Vec<CommandRule>, String> {
+        let mut out = Vec::new();
+        for rule in rules {
+            let program = rule.program.trim().to_string();
+            if program.is_empty() {
+                return Err("allowlist rule needs a program".to_string());
+            }
+            if !rule.secret.is_empty() && !scopes.contains(&rule.secret) {
+                return Err(format!("allowlist rule names secret {} which this agent cannot read yet", rule.secret));
+            }
+            out.push(CommandRule { program, ..rule });
+        }
+        Ok(out)
+    }
+
     pub fn create_agent(
         &self,
         name: &str,
         role: &str,
         scopes: Vec<String>,
+        command_rules: Vec<CommandRule>,
     ) -> Result<Value, String> {
         self.require_unlocked()?;
         let name = name.trim().to_string();
@@ -801,6 +889,7 @@ impl Core {
             }
             let scopes = Self::validate_scopes(data, &scopes)?;
             let today = self.today_number();
+            let command_rules = self.validate_rules(&scopes, command_rules)?;
             data.agents.push(Agent {
                 id: new_id(),
                 name: name.clone(),
@@ -811,6 +900,7 @@ impl Core {
                 calls_today: 0,
                 calls_day: today,
                 last_seen: None,
+                command_rules,
             });
         }
         self.save()?;
@@ -824,6 +914,7 @@ impl Core {
         name: &str,
         role: &str,
         scopes: Vec<String>,
+        command_rules: Vec<CommandRule>,
     ) -> Result<Value, String> {
         self.require_unlocked()?;
         let name = name.trim().to_string();
@@ -845,10 +936,12 @@ impl Core {
             let Some(agent) = Self::find_agent_mut(data, id) else {
                 return Err("no such agent".to_string());
             };
+            let command_rules = self.validate_rules(&scopes, command_rules)?;
             old_name = agent.name.clone();
             agent.name = name.clone();
             agent.role = role.trim().to_string();
             agent.scopes = scopes;
+            agent.command_rules = command_rules;
         }
         self.save()?;
         if old_name != name {
@@ -858,6 +951,44 @@ impl Core {
             }
         }
         Ok(self.snapshot())
+    }
+
+    pub fn add_command_rule(&self, agent_name: &str, rule: CommandRule) -> Result<(), String> {
+        self.require_unlocked()?;
+        let mut inner = self.inner.lock().unwrap();
+        let data = inner.data.as_mut().ok_or("locked")?;
+        if rule.program.trim().is_empty() {
+            return Err("allowlist rule needs a program".to_string());
+        }
+        if !data.secrets.iter().any(|s| s.name == rule.secret) {
+            return Err(format!("no such secret {}", rule.secret));
+        }
+        let Some(agent) = data.agents.iter_mut().find(|a| a.name == agent_name) else {
+            return Err(format!("no agent named {agent_name}"));
+        };
+        if !agent.scopes.contains(&rule.secret) {
+            return Err(format!("{agent_name} cannot read {} yet; allow it in the agent Edit screen first", rule.secret));
+        }
+        if !agent.command_rules.contains(&rule) {
+            agent.command_rules.push(rule);
+        }
+        drop(inner);
+        self.save()
+    }
+
+    pub fn list_command_rules(&self, agent_name: &str, secret_name: &str) -> Result<Vec<CommandRule>, String> {
+        self.require_unlocked()?;
+        let inner = self.inner.lock().unwrap();
+        let data = inner.data.as_ref().ok_or("locked")?;
+        let Some(agent) = data.agents.iter().find(|a| a.name == agent_name) else {
+            return Err(format!("no agent named {agent_name}"));
+        };
+        Ok(agent
+            .command_rules
+            .iter()
+            .filter(|r| r.secret.is_empty() || r.secret == secret_name)
+            .cloned()
+            .collect())
     }
 
     pub fn agent_action(&self, id: &str, action: &str) -> Result<Value, String> {
@@ -1113,7 +1244,7 @@ impl Core {
         let start = std::time::Instant::now();
         // go through the real serve path by token hash lookup: cheaper to fake the
         // agent record round trip with the internal recorder below
-        let result = self.serve_get_by_agent_name(&agent_name, &secret_name);
+        let result = self.serve_get_by_agent_name(&agent_name, &secret_name, None, false);
         let ms = start.elapsed().as_millis() as u64;
         match result {
             Ok(_) => Ok(json!({
@@ -1125,24 +1256,58 @@ impl Core {
         }
     }
 
-    fn serve_get_by_agent_name(&self, agent_name: &str, secret_name: &str) -> Result<String, ServeError> {
+    fn serve_get_by_agent_name(
+        &self,
+        agent_name: &str,
+        secret_name: &str,
+        command: Option<(String, Vec<String>)>,
+        enforce: bool,
+    ) -> Result<String, ServeError> {
         let mut inner = self.inner.lock().unwrap();
         self.reload_if_changed(&mut inner);
         let Some(data) = inner.data.as_mut() else {
             return Err(ServeError::new(423, "vault locked"));
         };
         let today = self.today_number();
-        let Some(agent) = data.agents.iter_mut().find(|a| a.name == agent_name) else {
-            return Err(ServeError::new(401, "unknown agent"));
+        let (status, in_scope, allowed) = {
+            let Some(agent) = data.agents.iter_mut().find(|a| a.name == agent_name) else {
+                return Err(ServeError::new(401, "unknown agent"));
+            };
+            Self::rollover(agent, today);
+            let allowed = if !enforce {
+                true
+            } else {
+                match &command {
+                    Some((program, args)) => command_allowed(agent, secret_name, program, args),
+                    None => false,
+                }
+            };
+            (
+                agent.status.clone(),
+                agent.scopes.iter().any(|s| s == secret_name),
+                allowed,
+            )
         };
-        Self::rollover(agent, today);
-        if agent.status != "active" {
+        if status != "active" {
             Self::record_log(data, agent_name, secret_name, "403 Paused", 1);
             return Err(ServeError::new(403, "agent paused"));
         }
-        if !agent.scopes.iter().any(|s| s == secret_name) {
+        if !in_scope {
             Self::record_log(data, agent_name, secret_name, "403 Forbidden", 1);
             return Err(ServeError::new(403, "agent may not read this secret"));
+        }
+        if enforce && !allowed {
+            Self::record_log(data, agent_name, secret_name, "403 Command Denied", 1);
+            drop(inner);
+            let _ = self.save();
+            return Err(ServeError::new(
+                403,
+                if command.is_none() {
+                    "command required to fetch a secret"
+                } else {
+                    "command not allowlisted for this agent and secret"
+                },
+            ));
         }
         let Some(secret) = data.secrets.iter_mut().find(|s| s.name == secret_name) else {
             Self::record_log(data, agent_name, secret_name, "404 Not Found", 1);
@@ -1205,7 +1370,13 @@ impl Core {
         Ok(json!({"secrets": secrets, "agent": agent_name}))
     }
 
-    pub fn serve_get(&self, token: &str, secret_name: &str, started_ms: u64) -> Result<Value, ServeError> {
+    pub fn serve_get(
+        &self,
+        token: &str,
+        secret_name: &str,
+        started_ms: u64,
+        command: Option<(String, Vec<String>)>,
+    ) -> Result<Value, ServeError> {
         let agent_name = {
             let mut inner = self.inner.lock().unwrap();
             self.reload_if_changed(&mut inner);
@@ -1215,7 +1386,7 @@ impl Core {
             Self::auth_agent(data, token)?
         };
         let start = std::time::Instant::now();
-        let value = self.serve_get_by_agent_name(&agent_name, secret_name)?;
+        let value = self.serve_get_by_agent_name(&agent_name, secret_name, command, true)?;
         let ms = started_ms.max(start.elapsed().as_millis() as u64).max(1);
         let _ = ms;
         let mut inner = self.inner.lock().unwrap();
@@ -1274,7 +1445,11 @@ impl Core {
                     .and_then(|v| v.as_array())
                     .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
                     .unwrap_or_default();
-                self.create_agent(&get_str("name"), &get_str("role"), scopes)
+                let rules = payload
+                    .get("commandRules")
+                    .and_then(|v| serde_json::from_value::<Vec<CommandRule>>(v.clone()).ok())
+                    .unwrap_or_default();
+                self.create_agent(&get_str("name"), &get_str("role"), scopes, rules)
             }
             "editAgent" => {
                 let scopes = payload
@@ -1282,7 +1457,11 @@ impl Core {
                     .and_then(|v| v.as_array())
                     .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
                     .unwrap_or_default();
-                self.edit_agent(&get_str("id"), &get_str("name"), &get_str("role"), scopes)
+                let rules = payload
+                    .get("commandRules")
+                    .and_then(|v| serde_json::from_value::<Vec<CommandRule>>(v.clone()).ok())
+                    .unwrap_or_default();
+                self.edit_agent(&get_str("id"), &get_str("name"), &get_str("role"), scopes, rules)
             }
             "agentAction" => self.agent_action(&get_str("id"), &get_str("action")),
             "revealToken" => self.reveal_token(&get_str("id")),

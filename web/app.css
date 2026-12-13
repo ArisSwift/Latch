@@ -176,6 +176,7 @@ h1{font-family:var(--font-head);font-size:30px;line-height:1.15;margin:4px 0 6px
 /* Styled dropdowns: a custom menu synced to a hidden native select, so the
    popup matches Latch instead of the system theme */
 select[data-latch-select]{appearance:none;-webkit-appearance:none;background-color:var(--lowest);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px 36px 10px 14px;font-size:14px;width:100%}
+.field textarea{padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:var(--lowest);color:var(--text);font-size:13px;font-family:var(--font-mono);width:100%;resize:vertical}
 .latch-select-hidden{display:none!important}
 .latch-select-ui{position:relative}
 .latch-select-btn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--lowest);border:1px solid var(--line);border-radius:8px;color:var(--text);padding:10px 14px;font-size:14px;text-align:left}
