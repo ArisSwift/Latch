@@ -42,7 +42,7 @@
 
         <section class="card rise" style="--d:130ms" aria-labelledby="lock-title">
           <div class="card-head"><div><h2 class="card-title sans" id="lock-title">Master lock and auto-seal</h2><p class="card-sub">Control when the UI seals itself after inactivity.</p></div><span class="pill pill-consumer" id="lock-badge">Unlocked</span></div>
-          <div class="field"><label for="cfg-timeout">Auto-seal timeout</label><select id="cfg-timeout"><option value="5">5 minutes</option><option value="15" selected>15 minutes</option><option value="60">1 hour</option><option value="0">Never (trusted workstation)</option></select></div>
+          <div class="field"><label for="cfg-timeout">Auto-seal timeout</label><select id="cfg-timeout" data-latch-select><option value="5">5 minutes</option><option value="15" selected>15 minutes</option><option value="60">1 hour</option><option value="0">Never (trusted workstation)</option></select></div>
           <div class="toggle-row"><div><b>Auto-hide revealed keys</b><span>Re-mask values after 30 seconds</span></div><button type="button" class="switch" id="switch-autohide" role="switch" aria-checked="true" aria-label="Auto-hide revealed keys"><span class="knob"></span></button></div>
           <div class="card-foot"><span class="meta">Agents keep serving while UI is sealed</span><button class="btn btn-secondary btn-sm" type="button" id="seal-btn">Seal now</button></div>
         </section>
@@ -98,6 +98,7 @@
       Array.prototype.forEach.call(sel.options,function(o){if(o.value===v)has=true;});
       if(!has){var opt=document.createElement('option');opt.value=v;opt.textContent=(v==='0'?'Never':v+' minutes');sel.appendChild(opt);}
       sel.value=v;
+      if(window.latchEnhanceSelect)window.latchEnhanceSelect(sel);
     }
     if(settings.autoHide!==undefined)setSwitch(document.getElementById('switch-autohide'),!!settings.autoHide);
     if(settings.webhookUrl!==undefined)document.getElementById('cfg-webhook').value=String(settings.webhookUrl||'');
@@ -163,6 +164,8 @@
     e.preventDefault();
     window.latchCall('lockUi',{}).catch(function(){}).then(function(){window.latchGo('login.html');});
   });
+
+  if(window.latchEnhanceSelects)window.latchEnhanceSelects();
 
   window.latchCall('getState',{}).then(function(s){
     if(!s||s.uiLocked||!s.exists){window.latchGo('login.html');return;}

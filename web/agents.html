@@ -53,11 +53,11 @@
         <div class="field-row">
           <div class="field">
             <label for="connect-agent">Agent</label>
-            <select id="connect-agent"></select>
+            <select id="connect-agent" data-latch-select></select>
           </div>
           <div class="field">
             <label for="connect-client">Client</label>
-            <select id="connect-client">
+            <select id="connect-client" data-latch-select
               <option selected>OpenCode</option>
               <option>Claude</option>
               <option>Other MCP client</option>
@@ -78,7 +78,7 @@
       </section>
 
       <section class="grid-2" id="agents-grid" aria-label="Agent bearer tokens"></section>
-      <div class="card" id="empty-state" hidden style="align-items:center;text-align:center"><b>No agents match that filter</b><span class="meta">Try another agent name or clear your status filter.</span></div>
+      <div class="card" id="empty-state" hidden style="align-items:center;text-align:center"><b id="empty-title">No agents match that filter</b><span class="meta" id="empty-sub">Try another agent name or clear your status filter.</span><button class="btn btn-primary btn-sm" type="button" id="empty-create-btn" hidden>Create your agent</button></div>
 
       <section class="log-card rise" style="--d:220ms" aria-label="Recent serve log">
         <div class="log-head"><h2>Recent serve log</h2><span class="meta">Last 24 hours</span></div>
@@ -110,7 +110,7 @@
       <fieldset style="border:none;margin:0;padding:0">
         <legend class="meta" style="font-weight:700;margin-bottom:8px">Secrets this agent may read</legend>
         <div class="pill-row" id="agent-secret-picks"></div>
-        <p class="meta" style="margin:8px 0 0">New keys you add in Secrets appear here automatically, so you can allow an existing agent to read them any time.</p>
+        <p class="meta" style="margin:8px 0 0">New keys you add in Secrets appear here automatically, so you can allow an existing agent to read them any time. No keys picked is fine too, allow them later.</p>
       </fieldset>
       <div class="card-foot" style="margin-top:0">
         <span class="meta">Real build: token is created here and stored by the helper, never shown in chat</span>
@@ -145,6 +145,7 @@
       var opt=document.createElement('option'); opt.value=String(a.id); opt.textContent=String(a.name||a.id); sel.appendChild(opt);
     });
     if(prev && agents().some(function(a){return String(a.id)===String(prev)}))sel.value=String(prev);
+    if(window.latchEnhanceSelect)window.latchEnhanceSelect(sel);
   }
   function renderLog(){
     var wrap=document.getElementById('serve-log');
@@ -170,6 +171,16 @@
       return okS&&okQ;
     });
     grid.innerHTML=''; empty.hidden=list.length>0;
+    var emptyBtn=document.getElementById('empty-create-btn');
+    if(listAll.length===0){
+      document.getElementById('empty-title').textContent='No agents yet';
+      document.getElementById('empty-sub').textContent='Create your agent first. Keys can be allowed later, any time.';
+      emptyBtn.hidden=false;
+    }else{
+      document.getElementById('empty-title').textContent='No agents match that filter';
+      document.getElementById('empty-sub').textContent='Try another agent name or clear your status filter.';
+      emptyBtn.hidden=true;
+    }
     list.forEach(function(a,i){
       var active=a.status==='active',card=document.createElement('article');
       card.className='card rise'; card.style.setProperty('--d',(110+i*55)+'ms');
@@ -196,6 +207,7 @@
     if(b.dataset.a==='edit'){openAgentModal(a);}
     else if(b.dataset.a==='connect'){
       var sel=document.getElementById('connect-agent'); sel.value=String(a.id);
+      if(window.latchSyncSelect)window.latchSyncSelect(sel);
       document.getElementById('connect-card').scrollIntoView({behavior:'smooth',block:'center'});
       document.getElementById('connect-btn').focus();
       showToast('Ready to connect '+a.name+' above');
@@ -246,7 +258,7 @@
     document.getElementById('agent-modal-title').textContent=agent?('Edit '+agent.name):'Create a new agent';
     document.getElementById('agent-modal-sub').textContent=agent
       ?'Change which secrets this agent may read, then save. Taking a key away stops it reading that secret at once.'
-      :'Give it a name and pick exactly which secrets it may read. It gets its own token, created by Latch, and you connect it with the panel above.';
+      :'Give it a name first. Pick which secrets it may read now, or leave every key unticked and allow them later. It gets its own token, created by Latch, and you connect it with the panel above.';
     document.getElementById('agent-modal-submit').textContent=agent?'Save changes':'Create agent';
     if(agent){
       document.getElementById('new-agent-name').value=agent.name||'';
@@ -260,6 +272,8 @@
   }
   function closeAgentModal(){modalBackdrop.hidden=true; editingId=null; modalForm.reset();}
   document.getElementById('open-create-btn').addEventListener('click',function(){openAgentModal(null);});
+  var emptyCreateBtn=document.getElementById('empty-create-btn');
+  if(emptyCreateBtn)emptyCreateBtn.addEventListener('click',function(){openAgentModal(null);});
   document.getElementById('cancel-agent-btn').addEventListener('click',closeAgentModal);
   modalBackdrop.addEventListener('click',function(e){if(e.target===modalBackdrop)closeAgentModal();});
   document.addEventListener('keydown',function(e){if(e.key==='Escape'&&!modalBackdrop.hidden)closeAgentModal();});
@@ -270,7 +284,6 @@
     var scopes=[];
     modalForm.querySelectorAll('input[name="agent-secret"]:checked').forEach(function(c){scopes.push(c.value);});
     if(!name){showToast('Give the agent a name first');return;}
-    if(scopes.length===0){showToast('Pick at least one secret this agent may read');return;}
     var isEdit=!!editingId;
     var editingIdCopy=editingId;
     var call=isEdit
@@ -280,7 +293,7 @@
       state=next; render();
       var sel=document.getElementById('connect-agent');
       var match=agents().filter(function(a){return a.name===name})[0];
-      if(match)sel.value=String(match.id);
+      if(match){sel.value=String(match.id); if(window.latchSyncSelect)window.latchSyncSelect(sel);}
       closeAgentModal();
       if(isEdit)showToast('Updated '+name+'. It can now read '+scopes.length+(scopes.length===1?' key.':' keys.'));
       else showToast('Created '+name+'. Use Connect above to hand it to a client.');
@@ -292,9 +305,17 @@
     window.latchCall('lockUi',{}).catch(function(){}).then(function(){window.latchGo('login.html');});
   });
 
+  if(window.latchEnhanceSelects)window.latchEnhanceSelects();
+
   window.latchCall('getState',{}).then(function(s){
     if(!s||s.uiLocked||!s.exists){window.latchGo('login.html');return;}
     state=s; render();
+    if(window.latchEnhanceSelects)window.latchEnhanceSelects();
+    if(s.needsAgent){
+      var shown=false;
+      try{ shown=!!window.sessionStorage.getItem('latch-onboard-agent'); window.sessionStorage.setItem('latch-onboard-agent','1'); }catch(e){}
+      if(!shown)openAgentModal(null);
+    }
   }).catch(function(e){
     showToast(errText(e,'Could not load the vault'));
     render();

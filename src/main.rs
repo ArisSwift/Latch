@@ -367,10 +367,11 @@ fn cli_connect(core: &Core, args: &[String]) -> i32 {
 fn cli_status(core: &Core) -> i32 {
     let s = core.snapshot();
     println!(
-        "exists={} serving={} uiLocked={} port={}",
+        "exists={} serving={} uiLocked={} needsAgent={} port={}",
         s.get("exists").and_then(|v| v.as_bool()).unwrap_or(false),
         s.get("serving").and_then(|v| v.as_bool()).unwrap_or(false),
         s.get("uiLocked").and_then(|v| v.as_bool()).unwrap_or(true),
+        s.get("needsAgent").and_then(|v| v.as_bool()).unwrap_or(false),
         core.port()
     );
     println!("data dir: {}", core.dir().display());

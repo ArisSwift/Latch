@@ -517,6 +517,7 @@ impl Core {
                 "uiLocked": true,
                 "serving": false,
                 "needsSetup": !self.exists(),
+                "needsAgent": false,
                 "port": read_port(&self.dir),
                 "secrets": [],
                 "agents": [],
@@ -586,6 +587,7 @@ impl Core {
             "uiLocked": ui_locked_now,
             "serving": true,
             "needsSetup": false,
+            "needsAgent": data.agents.is_empty(),
             "port": st.port,
             "secrets": secrets,
             "agents": agents,
@@ -723,9 +725,7 @@ impl Core {
                 out.push(s.clone());
             }
         }
-        if out.is_empty() {
-            return Err("pick at least one secret".to_string());
-        }
+        // an agent may exist before any keys do, scopes can be granted later
         Ok(out)
     }
 

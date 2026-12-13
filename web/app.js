@@ -60,4 +60,102 @@
   window.latchGo = function (page) {
     window.location.href = page;
   };
+
+  // Styled dropdowns. A custom button and menu are built next to the native
+  // select and kept in sync with it, so existing code reading select.value
+  // keeps working while the popup itself looks like Latch.
+  function closeSelectMenus(except) {
+    document.querySelectorAll('.latch-select-menu').forEach(function (m) {
+      if (m !== except) m.hidden = true;
+    });
+    document.querySelectorAll('.latch-select-btn').forEach(function (b) {
+      if (!except || !except.contains(b)) b.setAttribute('aria-expanded', 'false');
+    });
+  }
+  if (!window.__latchSelectDocBound) {
+    window.__latchSelectDocBound = true;
+    document.addEventListener('click', function (e) {
+      if (!e.target.closest || !e.target.closest('.latch-select-ui')) closeSelectMenus(null);
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') closeSelectMenus(null);
+    });
+  }
+
+  function syncSelectUI(sel) {
+    var ui = sel._latchUI;
+    if (!ui) return;
+    if (ui.buildMenu) ui.buildMenu();
+    var opt = sel.options && sel.options[sel.selectedIndex];
+    ui.label.textContent = opt ? opt.textContent : '';
+  }
+
+  function enhanceSelect(sel) {
+    if (!sel) return;
+    if (sel._latchUI) { syncSelectUI(sel); return; }
+    sel.classList.add('latch-select-hidden');
+    var root = document.createElement('div');
+    root.className = 'latch-select-ui';
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'latch-select-btn';
+    btn.setAttribute('aria-haspopup', 'listbox');
+    btn.setAttribute('aria-expanded', 'false');
+    var label = document.createElement('span');
+    label.className = 'latch-select-label';
+    var chev = document.createElement('span');
+    chev.className = 'latch-select-chev';
+    chev.textContent = '▾';
+    btn.appendChild(label);
+    btn.appendChild(chev);
+    var menu = document.createElement('div');
+    menu.className = 'latch-select-menu';
+    menu.setAttribute('role', 'listbox');
+    menu.hidden = true;
+    root.appendChild(btn);
+    root.appendChild(menu);
+    sel.parentNode.insertBefore(root, sel.nextSibling);
+
+    function buildMenu() {
+      menu.innerHTML = '';
+      Array.prototype.forEach.call(sel.options, function (opt) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'latch-select-opt' + (String(opt.value) === String(sel.value) ? ' sel' : '');
+        b.setAttribute('role', 'option');
+        b.textContent = opt.textContent;
+        b.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          sel.value = opt.value;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          menu.hidden = true;
+          btn.setAttribute('aria-expanded', 'false');
+          syncSelectUI(sel);
+          btn.focus();
+        });
+        menu.appendChild(b);
+      });
+    }
+
+    sel._latchUI = { root: root, btn: btn, label: label, menu: menu, buildMenu: buildMenu };
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var opening = menu.hidden;
+      closeSelectMenus(opening ? menu : null);
+      menu.hidden = !opening;
+      btn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+      if (opening) syncSelectUI(sel);
+    });
+    btn.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); }
+      if (e.key === 'ArrowDown' && menu.hidden) { menu.hidden = false; btn.setAttribute('aria-expanded', 'true'); syncSelectUI(sel); }
+    });
+    syncSelectUI(sel);
+  }
+
+  window.latchEnhanceSelect = enhanceSelect;
+  window.latchSyncSelect = syncSelectUI;
+  window.latchEnhanceSelects = function () {
+    document.querySelectorAll('select[data-latch-select]').forEach(function (s) { enhanceSelect(s); });
+  };
 })();

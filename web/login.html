@@ -97,10 +97,14 @@
     }
   }
 
+  function goHome(st){
+    window.latchGo(st && st.needsAgent ? 'agents.html' : 'secrets.html');
+  }
+
   window.latchCall('getState',{}).then(function(state){
     applyState(state);
     if(state && state.exists && !state.uiLocked && !state.needsSetup){
-      window.latchGo('secrets.html');
+      goHome(state);
     }
   }).catch(function(e){
     servingNote.textContent='Could not reach the vault yet. '+(e&&e.error?String(e.error):'');
@@ -109,8 +113,8 @@
   unlockForm.addEventListener('submit',function(ev){
     ev.preventDefault();
     unlockErr.classList.remove('show');
-    window.latchCall('unlock',{password:pw.value}).then(function(){
-      window.latchGo('secrets.html');
+    window.latchCall('unlock',{password:pw.value}).then(function(next){
+      goHome(next);
     }).catch(function(e){
       var msg=errText(e,'That did not unlock it. Check the password and try again.');
       shake(unlockErr,msg==='wrong password'?'That did not unlock it. Check the password and try again.':msg);
@@ -123,8 +127,8 @@
     setupErr.classList.remove('show');
     if(!setupPw.value){shake(setupErr,'Pick a master password first.');setupPw.focus();return;}
     if(setupPw.value!==setupConfirm.value){shake(setupErr,'Those passwords do not match.');setupConfirm.select();return;}
-    window.latchCall('setup',{password:setupPw.value}).then(function(){
-      window.latchGo('secrets.html');
+    window.latchCall('setup',{password:setupPw.value}).then(function(next){
+      goHome(next);
     }).catch(function(e){
       shake(setupErr,errText(e,'Could not create the vault. Try again.'));
     });

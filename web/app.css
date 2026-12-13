@@ -172,3 +172,15 @@ h1{font-family:var(--font-head);font-size:30px;line-height:1.15;margin:4px 0 6px
 .modal-card{width:min(640px,100%);max-height:calc(100vh - 40px);overflow-y:auto}
 .pick{cursor:pointer}
 .pick input{accent-color:var(--primary-strong)}
+/* Styled dropdowns: a custom menu synced to a hidden native select, so the
+   popup matches Latch instead of the system theme */
+select[data-latch-select]{appearance:none;-webkit-appearance:none;background-color:var(--lowest);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px 36px 10px 14px;font-size:14px;width:100%}
+.latch-select-hidden{display:none!important}
+.latch-select-ui{position:relative}
+.latch-select-btn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--lowest);border:1px solid var(--line);border-radius:8px;color:var(--text);padding:10px 14px;font-size:14px;text-align:left}
+.latch-select-btn:hover{border-color:var(--primary-strong)}
+.latch-select-chev{color:var(--muted);font-size:12px;flex:none}
+.latch-select-menu{position:absolute;left:0;right:0;top:calc(100% + 6px);background:var(--high);border:1px solid var(--line);border-radius:8px;padding:4px;z-index:80;max-height:220px;overflow-y:auto}
+.latch-select-opt{display:block;width:100%;text-align:left;background:transparent;border:none;color:var(--text);padding:8px 10px;border-radius:6px;font-size:14px;font-family:inherit}
+.latch-select-opt:hover{background:var(--card)}
+.latch-select-opt.sel{background:var(--primary-strong);color:var(--on-primary);font-weight:600}
