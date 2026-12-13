@@ -187,7 +187,7 @@
       card.className='card rise'; card.style.setProperty('--d',(110+i*55)+'ms');
       var scopes=(a.scopes||[]).map(function(s){return '<span class="pill pill-scope">'+esc(s)+'</span>'}).join('');
       card.innerHTML='<div class="card-head"><div><h3 class="card-title sans">'+esc(a.name)+' <span class="pill '+(active?'pill-active':'pill-paused')+'">'+esc(active?'Active':'Paused')+'</span></h3><p class="card-sub">'+esc(a.role||'')+'</p></div><span class="hits">'+esc(a.callsToday==null?0:a.callsToday)+' calls</span></div>'
-        +'<div class="value-box'+(revealedTokens[a.id]?' revealed':'')+'">'+(revealedTokens[a.id]?esc(revealedTokens[a.id]):('token fingerprint '+esc(a.fingerprint||'')))+'</div>'
+        +'<div class="value-box'+(revealedTokens[a.id]?' revealed':'')+'">'+(revealedTokens[a.id]?esc(revealedTokens[a.id]):esc(a.masked||('token fingerprint '+esc(a.fingerprint||''))))+'</div>'
         +'<div class="pill-row">'+scopes+'</div>'
         +'<div class="card-foot"><span class="meta">Last seen '+esc(a.lastSeen||'')+'</span><div class="actions">'
         +'<button class="btn btn-secondary btn-sm" type="button" data-a="reveal-token" data-id="'+esc(a.id)+'">'+(revealedTokens[a.id]?'Hide':'Reveal')+'</button>'

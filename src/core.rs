@@ -285,14 +285,58 @@ fn new_id() -> String {
 }
 
 fn mask(value: &str) -> String {
+    // Mockup style: recognisable prefix, twenty bullets, last three chars.
+    // Prefix runs through the second separator in the first nine chars when
+    // there are two (sk-proj-, sk-ant-, ha_tok_), through the first when there
+    // is one (ghp_), else the first six chars (JWTs). Telegram-shaped values
+    // (digits, colon, secret) keep six digits, a few bullets, the colon,
+    // more bullets, and the last two chars, exactly as the mockup drew them.
     let chars: Vec<char> = value.chars().collect();
-    if chars.len() <= 7 {
-        "••••••••".to_string()
-    } else {
-        let head: String = chars[..4].iter().collect();
-        let tail: String = chars[chars.len() - 3..].iter().collect();
-        format!("{head}••••••••••••{tail}")
+    let len = chars.len();
+    if len <= 12 {
+        return "•".repeat(20);
     }
+    if let Some(colon) = chars.iter().position(|&c| c == ':') {
+        if (6..=12).contains(&colon) && chars[..colon].iter().all(|c| c.is_ascii_digit()) {
+            let head: String = chars[..6].iter().collect();
+            let tail: String = chars[len - 2..].iter().collect();
+            let before = "•".repeat(colon - 6);
+            let after = "•".repeat(20usize.saturating_sub(colon - 6));
+            return format!("{head}{before}:{after}{tail}");
+        }
+    }
+    let seps: Vec<usize> = chars
+        .iter()
+        .enumerate()
+        .take(9)
+        .filter(|(_, c)| **c == '-' || **c == '_')
+        .map(|(i, _)| i)
+        .collect();
+    let mut prefix_len = if seps.len() >= 2 {
+        seps[1] + 1
+    } else if seps.len() == 1 {
+        seps[0] + 1
+    } else {
+        6
+    };
+    if prefix_len > len.saturating_sub(4) {
+        prefix_len = len.saturating_sub(4);
+    }
+    let head: String = chars[..prefix_len].iter().collect();
+    let tail: String = chars[len - 3..].iter().collect();
+    format!("{head}{}{tail}", "•".repeat(20))
+}
+
+fn masked_token(token: &str) -> String {
+    // Mockup style: ltc_agent_ plus the first four of the random part,
+    // twelve bullets, last three chars.
+    let chars: Vec<char> = token.chars().collect();
+    if chars.len() <= 17 {
+        return "•".repeat(12);
+    }
+    let head: String = chars[..14].iter().collect();
+    let tail: String = chars[chars.len() - 3..].iter().collect();
+    format!("{head}{}{tail}", "•".repeat(12))
 }
 
 fn write_restricted(path: &Path, contents: &str) -> Result<(), String> {
@@ -554,12 +598,16 @@ impl Core {
             .iter()
             .map(|a| {
                 let fp: String = a.token_hash.chars().take(6).collect();
+                let masked = fs::read_to_string(credential_path(&self.dir, &a.name))
+                    .map(|t| masked_token(t.trim()))
+                    .unwrap_or_else(|_| format!("token fingerprint {fp}"));
                 json!({
                     "id": a.id,
                     "name": a.name,
                     "role": a.role,
                     "scopes": a.scopes,
                     "status": a.status,
+                    "masked": masked,
                     "fingerprint": fp,
                     "callsToday": a.calls_today,
                     "lastSeen": fmt_ago(a.last_seen),
@@ -1246,5 +1294,39 @@ impl Core {
             "killSwitch" => self.kill_switch(),
             _ => Err(format!("unknown action {action}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mask, masked_token};
+
+    fn bullets(n: usize) -> String {
+        "•".repeat(n)
+    }
+
+    #[test]
+    fn secret_mask_matches_mockup_prefixes() {
+        assert_eq!(mask("sk-proj-84Kf92mXpL03qRz77aBnW19cE4"), format!("sk-proj-{}cE4", bullets(20)));
+        assert_eq!(mask("sk-ant-api03-99LmPq21xV88zK4aT7"), format!("sk-ant-{}aT7", bullets(20)));
+        assert_eq!(mask("ghp_72QxLm90pZrT44vBnK81wXy2"), format!("ghp_{}Xy2", bullets(20)));
+        assert_eq!(mask("ha_tok_55LmQp92xZ11vBnK88rT3"), format!("ha_tok_{}rT3", bullets(20)));
+        assert_eq!(mask("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.k92"), format!("eyJhbG{}k92", bullets(20)));
+    }
+
+    #[test]
+    fn secret_mask_matches_mockup_telegram_shape() {
+        assert_eq!(
+            mask("7192837465:AAH8xK2pLm90qZrT44vB"),
+            format!("719283{}:{}{}", bullets(4), bullets(16), "vB")
+        );
+    }
+
+    #[test]
+    fn token_mask_matches_mockup() {
+        assert_eq!(
+            masked_token("ltc_agent_99f2a81c44b0e912d4aC"),
+            format!("ltc_agent_99f2{}4aC", bullets(12))
+        );
     }
 }
