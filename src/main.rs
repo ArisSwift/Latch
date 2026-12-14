@@ -238,7 +238,12 @@ fn build_window(
                             let secret = p.get("secret").and_then(|v| v.as_str()).unwrap_or("a secret");
                             let n = gtk4::gio::Notification::new("Latch approval needed");
                             n.set_body(Some(&format!("{agent} wants to use {secret}")));
-                            app2.send_notification(Some("latch-approval"), &n);
+                            n.set_priority(gtk4::gio::NotificationPriority::Urgent);
+                            let target = gtk4::glib::Variant::from(pid);
+                            n.add_button_with_target_value("Approve once", "app.approve-once", Some(&target));
+                            n.add_button_with_target_value("Approve always", "app.approve-always", Some(&target));
+                            n.add_button_with_target_value("Deny", "app.deny-pending", Some(&target));
+                            app2.send_notification(Some(&format!("latch-approval-{pid}")), &n);
                         }
                     }
                     *seen = ids.into_iter().collect();
@@ -772,6 +777,18 @@ fn run_gui(
         .build();
     let core2 = core.clone();
     let ctl2 = ctl.clone();
+    for (name, approve, always) in [("approve-once", true, false), ("approve-always", true, true), ("deny-pending", false, false)] {
+        let act = gtk4::gio::SimpleAction::new(name, Some(gtk4::glib::VariantTy::STRING));
+        let c = core.clone();
+        gtk4::gio::SimpleAction::connect_activate(&act, move |_, param| {
+            if let Some(p) = param {
+                if let Some(id) = p.str() {
+                    let _ = c.decide_pending(id, approve, always);
+                }
+            }
+        });
+        app.add_action(&act);
+    }
     let rx_cell = std::cell::RefCell::new(Some((tray_rx, webhook_rx, webhook_tx)));
     app.connect_activate(move |app| {
         let (rx, wh_rx, wh_tx) = rx_cell.borrow_mut().take().expect("window built once");

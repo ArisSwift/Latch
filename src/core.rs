@@ -994,7 +994,9 @@ impl Core {
     }
 
     pub fn decide_pending(&self, id: &str, approve: bool, always: bool) -> Result<(), String> {
-        self.require_unlocked()?;
+        // deliberately not gated on the UI being unlocked: deciding from the
+        // desktop notification is the owner present at their own session,
+        // the same trust level as the tray emergency pause
         let (lock, cvar) = &*self.pending;
         let mut map = lock.lock().unwrap();
         let Some(entry) = map.get_mut(id) else {
@@ -2025,6 +2027,7 @@ mod tests {
             c1.serve_get(&t1, "MY_KEY", 0, Some(("printf".to_string(), vec!["hello".to_string()])))
         });
         let id1 = wait_for_pending(&core);
+        core.lock_ui();
         core.decide_pending(&id1, true, false).unwrap();
         let v1 = h1.join().unwrap().unwrap();
         assert_eq!(v1.get("value").and_then(|v| v.as_str()), Some("sk-secret-value-1234567890"));
@@ -2038,6 +2041,7 @@ mod tests {
         let id2 = wait_for_pending(&core);
         core.decide_pending(&id2, true, true).unwrap();
         assert!(h2.join().unwrap().is_ok());
+        core.unlock("test-password-123").unwrap();
         assert_eq!(core.list_command_rules("agent1", "MY_KEY").unwrap().len(), 1);
         assert!(core
             .serve_get(&token, "MY_KEY", 0, Some(("printf".to_string(), vec!["hello".to_string()])))

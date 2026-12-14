@@ -113,7 +113,7 @@
       });
       var note = document.createElement('span');
       note.className = 'meta';
-      note.textContent = st.uiLocked ? 'Unlock Latch to decide.' : 'No answer in 2 minutes means deny.';
+      note.textContent = 'No answer in 2 minutes means deny.';
       approvalBanner.appendChild(note);
       approvalBanner.hidden = false;
     }).catch(function () {});
