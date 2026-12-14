@@ -236,9 +236,8 @@ fn build_window(
                         if !seen.contains(pid) {
                             let agent = p.get("agent").and_then(|v| v.as_str()).unwrap_or("an agent");
                             let secret = p.get("secret").and_then(|v| v.as_str()).unwrap_or("a secret");
-                            let command = p.get("command").and_then(|v| v.as_str()).unwrap_or("");
                             let n = gtk4::gio::Notification::new("Latch approval needed");
-                            n.set_body(Some(&format!("{agent} wants to run {command} with {secret}")));
+                            n.set_body(Some(&format!("{agent} wants to use {secret}")));
                             app2.send_notification(Some("latch-approval"), &n);
                         }
                     }
