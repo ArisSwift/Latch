@@ -162,7 +162,7 @@
     }
     wrap.innerHTML=rows.map(function(r){
       var ok=String(r.status||'').indexOf('200')===0;
-      return '<div class="log-row"><span>'+esc(r.agent||'')+'</span><span class="mono">'+esc(r.secret||'')+'</span><span class="'+(ok?'ok':'blocked')+'">'+esc(r.status||'')+'</span><span class="dim">'+esc(r.ms==null?'':String(r.ms)+'ms')+'</span><span class="dim">'+esc(r.when||'')+'</span></div>';
+      return '<div class="log-row"><span>'+esc(r.agent||'')+'</span><span class="mono">'+esc(r.secret||'')+(r.command?'<br><span class="dim" style="font-size:11px">'+esc(r.command)+'</span>':'')+'</span><span class="'+(ok?'ok':'blocked')+'">'+esc(r.status||'')+'</span><span class="dim">'+esc(r.ms==null?'':String(r.ms)+'ms')+'</span><span class="dim">'+esc(r.when||'')+'</span></div>';
     }).join('');
   }
   function render(){

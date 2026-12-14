@@ -4,7 +4,8 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_PORT: u16 = 8443;
@@ -147,6 +148,18 @@ pub struct LogEntry {
     pub secret: String,
     pub status: String,
     pub ms: u64,
+    #[serde(default)]
+    pub command: String,
+}
+
+struct PendingApproval {
+    agent: String,
+    secret: String,
+    program: String,
+    args: Vec<String>,
+    created: i64,
+    decision: Option<bool>,
+    always: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -172,8 +185,10 @@ struct Inner {
 pub struct Core {
     dir: PathBuf,
     inner: Mutex<Inner>,
+    pending: std::sync::Arc<(Mutex<HashMap<String, PendingApproval>>, Condvar)>,
 }
 
+#[derive(Debug)]
 pub struct ServeError {
     pub status: u16,
     pub message: String,
@@ -523,6 +538,7 @@ impl Core {
     pub fn new(dir: PathBuf) -> Self {
         let core = Self {
             dir,
+            pending: std::sync::Arc::new((Mutex::new(HashMap::new()), Condvar::new())),
             inner: Mutex::new(Inner {
                 data: None,
                 key: None,
@@ -732,6 +748,7 @@ impl Core {
                 "serving": false,
                 "needsSetup": !self.exists(),
                 "needsAgent": false,
+                "pendingApprovals": [],
                 "port": read_port(&self.dir),
                 "secrets": [],
                 "agents": [],
@@ -797,6 +814,7 @@ impl Core {
                     "secret": e.secret,
                     "status": e.status,
                     "ms": e.ms,
+                    "command": e.command,
                     "when": fmt_ago(Some(e.ts)),
                 })
             })
@@ -807,6 +825,7 @@ impl Core {
             "serving": true,
             "needsSetup": false,
             "needsAgent": data.agents.is_empty(),
+            "pendingApprovals": self.pending_approvals(),
             "port": st.port,
             "secrets": secrets,
             "agents": agents,
@@ -821,7 +840,154 @@ impl Core {
         })
     }
 
-    fn record_log(data: &mut VaultData, agent: &str, secret: &str, status: &str, ms: u64) {
+    pub fn pending_approvals(&self) -> Vec<Value> {
+        let map = self.pending.0.lock().unwrap();
+        let mut out: Vec<Value> = map
+            .iter()
+            .map(|(id, p)| {
+                let mut cmd = p.program.clone();
+                if !p.args.is_empty() {
+                    cmd.push(' ');
+                    cmd.push_str(&p.args.join(" "));
+                }
+                json!({
+                    "id": id,
+                    "agent": p.agent,
+                    "secret": p.secret,
+                    "command": cmd,
+                    "created": fmt_ago(Some(p.created)),
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| a.get("id").and_then(|v| v.as_str()).cmp(&b.get("id").and_then(|v| v.as_str())));
+        out
+    }
+
+    pub fn decide_pending(&self, id: &str, approve: bool, always: bool) -> Result<(), String> {
+        self.require_unlocked()?;
+        let (lock, cvar) = &*self.pending;
+        let mut map = lock.lock().unwrap();
+        let Some(entry) = map.get_mut(id) else {
+            return Err("no such pending approval".to_string());
+        };
+        entry.decision = Some(approve);
+        entry.always = always && approve;
+        cvar.notify_all();
+        Ok(())
+    }
+
+    fn await_command_approval(
+        &self,
+        agent_name: &str,
+        secret_name: &str,
+        command: &(String, Vec<String>),
+    ) -> Result<(), ServeError> {
+        let (program, args) = command;
+        let mut cmd_text = program.clone();
+        if !args.is_empty() {
+            cmd_text.push(' ');
+            cmd_text.push_str(&args.join(" "));
+        }
+        let id = new_id();
+        {
+            let (lock, _) = &*self.pending;
+            let mut map = lock.lock().unwrap();
+            map.insert(
+                id.clone(),
+                PendingApproval {
+                    agent: agent_name.to_string(),
+                    secret: secret_name.to_string(),
+                    program: program.clone(),
+                    args: args.clone(),
+                    created: now_epoch(),
+                    decision: None,
+                    always: false,
+                },
+            );
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let outcome: Option<(bool, bool)> = {
+            let (lock, cvar) = &*self.pending;
+            let mut map = lock.lock().unwrap();
+            loop {
+                let decided = map.get(&id).and_then(|p| p.decision.map(|d| (d, p.always)));
+                if decided.is_some() {
+                    break decided;
+                }
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    break None;
+                }
+                let (m, _) = cvar.wait_timeout(map, deadline - now).unwrap();
+                map = m;
+            }
+        };
+        {
+            let (lock, _) = &*self.pending;
+            lock.lock().unwrap().remove(&id);
+        }
+        match outcome {
+            Some((true, always)) => {
+                {
+                    let mut inner = self.inner.lock().unwrap();
+                    self.reload_if_changed(&mut inner);
+                    if let Some(data) = inner.data.as_mut() {
+                        if always {
+                            if let Some(agent) = data.agents.iter_mut().find(|a| a.name == agent_name) {
+                                let rule = CommandRule {
+                                    secret: secret_name.to_string(),
+                                    program: program.clone(),
+                                    args: args.clone(),
+                                    host: None,
+                                };
+                                if !agent.command_rules.contains(&rule) {
+                                    agent.command_rules.push(rule);
+                                }
+                            }
+                        }
+                        Self::record_log(
+                            data,
+                            agent_name,
+                            secret_name,
+                            if always { "Approved Always" } else { "Approved Once" },
+                            1,
+                            &cmd_text,
+                        );
+                    }
+                }
+                let _ = self.save();
+                Ok(())
+            }
+            other => {
+                let timed_out = other.is_none();
+                {
+                    let mut inner = self.inner.lock().unwrap();
+                    self.reload_if_changed(&mut inner);
+                    if let Some(data) = inner.data.as_mut() {
+                        Self::record_log(
+                            data,
+                            agent_name,
+                            secret_name,
+                            if timed_out { "403 Approval Timeout" } else { "403 Approval Denied" },
+                            1,
+                            &cmd_text,
+                        );
+                    }
+                }
+                let _ = self.save();
+                Err(ServeError::new(
+                    403,
+                    if timed_out {
+                        "approval timed out after 2 minutes; command denied"
+                    } else {
+                        "command approval denied"
+                    },
+                ))
+            }
+        }
+    }
+
+    fn record_log(data: &mut VaultData, agent: &str, secret: &str, status: &str, ms: u64, command: &str) {
         let secret_value = data
             .secrets
             .iter()
@@ -837,6 +1003,7 @@ impl Core {
             secret: scrub(secret),
             status: scrub(status),
             ms,
+            command: scrub(command),
         });
         if data.log.len() > 200 {
             let drop = data.log.len() - 200;
@@ -1383,60 +1550,100 @@ impl Core {
         command: Option<(String, Vec<String>)>,
         enforce: bool,
     ) -> Result<String, ServeError> {
+        let cmd_text = match &command {
+            Some((program, args)) => {
+                if args.is_empty() {
+                    program.clone()
+                } else {
+                    format!("{} {}", program, args.join(" "))
+                }
+            }
+            None => String::new(),
+        };
+        // phase 1: paused and out-of-scope refuse right away, no prompt
+        let need_approval = {
+            let mut inner = self.inner.lock().unwrap();
+            self.reload_if_changed(&mut inner);
+            let Some(data) = inner.data.as_mut() else {
+                return Err(ServeError::new(423, "vault locked"));
+            };
+            let today = self.today_number();
+            let (status, in_scope, allowed) = {
+                let Some(agent) = data.agents.iter_mut().find(|a| a.name == agent_name) else {
+                    return Err(ServeError::new(401, "unknown agent"));
+                };
+                Self::rollover(agent, today);
+                let allowed = if !enforce {
+                    true
+                } else {
+                    match &command {
+                        Some((program, args)) => command_allowed(agent, secret_name, program, args),
+                        None => false,
+                    }
+                };
+                (
+                    agent.status.clone(),
+                    agent.scopes.iter().any(|s| s == secret_name),
+                    allowed,
+                )
+            };
+            if status != "active" {
+                Self::record_log(data, agent_name, secret_name, "403 Paused", 1, &cmd_text);
+                return Err(ServeError::new(403, "agent paused"));
+            }
+            if !in_scope {
+                Self::record_log(data, agent_name, secret_name, "403 Forbidden", 1, &cmd_text);
+                return Err(ServeError::new(403, "agent may not read this secret"));
+            }
+            enforce && !allowed
+        };
+        if need_approval {
+            let Some(cmd) = &command else {
+                {
+                    let mut inner = self.inner.lock().unwrap();
+                    self.reload_if_changed(&mut inner);
+                    if let Some(data) = inner.data.as_mut() {
+                        Self::record_log(data, agent_name, secret_name, "403 Command Denied", 1, &cmd_text);
+                    }
+                }
+                let _ = self.save();
+                return Err(ServeError::new(403, "command required to fetch a secret"));
+            };
+            self.await_command_approval(agent_name, secret_name, cmd)?;
+        }
+        // phase 2: re-check under a fresh lock, then serve
         let mut inner = self.inner.lock().unwrap();
         self.reload_if_changed(&mut inner);
         let Some(data) = inner.data.as_mut() else {
             return Err(ServeError::new(423, "vault locked"));
         };
         let today = self.today_number();
-        let (status, in_scope, allowed) = {
+        let (status, in_scope) = {
             let Some(agent) = data.agents.iter_mut().find(|a| a.name == agent_name) else {
                 return Err(ServeError::new(401, "unknown agent"));
             };
             Self::rollover(agent, today);
-            let allowed = if !enforce {
-                true
-            } else {
-                match &command {
-                    Some((program, args)) => command_allowed(agent, secret_name, program, args),
-                    None => false,
-                }
-            };
             (
                 agent.status.clone(),
                 agent.scopes.iter().any(|s| s == secret_name),
-                allowed,
             )
         };
         if status != "active" {
-            Self::record_log(data, agent_name, secret_name, "403 Paused", 1);
+            Self::record_log(data, agent_name, secret_name, "403 Paused", 1, &cmd_text);
             return Err(ServeError::new(403, "agent paused"));
         }
         if !in_scope {
-            Self::record_log(data, agent_name, secret_name, "403 Forbidden", 1);
+            Self::record_log(data, agent_name, secret_name, "403 Forbidden", 1, &cmd_text);
             return Err(ServeError::new(403, "agent may not read this secret"));
         }
-        if enforce && !allowed {
-            Self::record_log(data, agent_name, secret_name, "403 Command Denied", 1);
-            drop(inner);
-            let _ = self.save();
-            return Err(ServeError::new(
-                403,
-                if command.is_none() {
-                    "command required to fetch a secret"
-                } else {
-                    "command not allowlisted for this agent and secret"
-                },
-            ));
-        }
         let Some(secret) = data.secrets.iter_mut().find(|s| s.name == secret_name) else {
-            Self::record_log(data, agent_name, secret_name, "404 Not Found", 1);
+            Self::record_log(data, agent_name, secret_name, "404 Not Found", 1, &cmd_text);
             return Err(ServeError::new(404, "no such secret"));
         };
         secret.hits += 1;
         secret.last_fetched = Some(now_epoch());
         let value = secret.value.clone();
-        Self::record_log(data, agent_name, secret_name, "200 OK", 1);
+        Self::record_log(data, agent_name, secret_name, "200 OK", 1, &cmd_text);
         if let Some(agent) = data.agents.iter_mut().find(|a| a.name == agent_name) {
             agent.calls_today += 1;
             agent.last_seen = Some(now_epoch());
@@ -1471,7 +1678,7 @@ impl Core {
             (agent.status.clone(), agent.scopes.clone())
         };
         if status != "active" {
-            Self::record_log(data, &agent_name, "*", "403 Paused", 1);
+            Self::record_log(data, &agent_name, "*", "403 Paused", 1, "");
             return Err(ServeError::new(403, "agent paused"));
         }
         let secrets: Vec<Value> = data
@@ -1525,7 +1732,7 @@ impl Core {
             let mut inner = self.inner.lock().unwrap();
             self.reload_if_changed(&mut inner);
             if let Some(data) = inner.data.as_mut() {
-                Self::record_log(data, agent, secret, status, 1);
+                Self::record_log(data, agent, secret, status, 1, "");
             }
         }
         let _ = self.save();
@@ -1585,6 +1792,15 @@ impl Core {
             }
             "agentAction" => self.agent_action(&get_str("id"), &get_str("action")),
             "revealToken" => self.reveal_token(&get_str("id")),
+            "approvePending" => {
+                let always = payload.get("always").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.decide_pending(&get_str("id"), true, always)?;
+                Ok(self.snapshot())
+            }
+            "denyPending" => {
+                self.decide_pending(&get_str("id"), false, false)?;
+                Ok(self.snapshot())
+            }
             "connectAgent" => self.connect_agent(&get_str("id"), &get_str("client")),
             "saveSettings" => self.save_settings(payload),
             "restartListener" => Ok(json!({"ok": true, "port": self.port()})),
@@ -1598,7 +1814,8 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
-    use super::{mask, masked_token};
+    use super::{credential_path, mask, masked_token, Core};
+    use std::sync::Arc;
 
     fn bullets(n: usize) -> String {
         "•".repeat(n)
@@ -1627,5 +1844,67 @@ mod tests {
             masked_token("ltc_agent_99f2a81c44b0e912d4aC"),
             format!("ltc_agent_99f2{}4aC", bullets(12))
         );
+    }
+
+    fn wait_for_pending(core: &Core) -> String {
+        for _ in 0..200 {
+            let list = core.pending_approvals();
+            if let Some(p) = list.first() {
+                let rendered = p.to_string();
+                assert!(!rendered.contains("sk-secret-value"), "pending view must never carry the value");
+                return p.get("id").and_then(|v| v.as_str()).unwrap().to_string();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no pending approval appeared");
+    }
+
+    #[test]
+    fn pending_approval_once_always_and_deny() {
+        let dir = std::env::temp_dir().join(format!("latch-approval-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Arc::new(Core::new(dir.clone()));
+        core.setup("test-password-123").unwrap();
+        core.add_secret("MY_KEY", "sk-secret-value-1234567890", "apps").unwrap();
+        core.create_agent("agent1", "", vec!["MY_KEY".to_string()], Vec::new()).unwrap();
+        let token = std::fs::read_to_string(credential_path(&dir, "agent1")).unwrap().trim().to_string();
+
+        // approve once: runs, but asks again next time
+        let c1 = core.clone();
+        let t1 = token.clone();
+        let h1 = std::thread::spawn(move || {
+            c1.serve_get(&t1, "MY_KEY", 0, Some(("printf".to_string(), vec!["hello".to_string()])))
+        });
+        let id1 = wait_for_pending(&core);
+        core.decide_pending(&id1, true, false).unwrap();
+        let v1 = h1.join().unwrap().unwrap();
+        assert_eq!(v1.get("value").and_then(|v| v.as_str()), Some("sk-secret-value-1234567890"));
+
+        // approve always: remembered, third call needs no prompt
+        let c2 = core.clone();
+        let t2 = token.clone();
+        let h2 = std::thread::spawn(move || {
+            c2.serve_get(&t2, "MY_KEY", 0, Some(("printf".to_string(), vec!["hello".to_string()])))
+        });
+        let id2 = wait_for_pending(&core);
+        core.decide_pending(&id2, true, true).unwrap();
+        assert!(h2.join().unwrap().is_ok());
+        assert_eq!(core.list_command_rules("agent1", "MY_KEY").unwrap().len(), 1);
+        assert!(core
+            .serve_get(&token, "MY_KEY", 0, Some(("printf".to_string(), vec!["hello".to_string()])))
+            .is_ok());
+
+        // deny: refused, and logged as a denial
+        let c3 = core.clone();
+        let t3 = token.clone();
+        let h3 = std::thread::spawn(move || {
+            c3.serve_get(&t3, "MY_KEY", 0, Some(("printf".to_string(), vec!["bye".to_string()])))
+        });
+        let id3 = wait_for_pending(&core);
+        core.decide_pending(&id3, false, false).unwrap();
+        let denied = h3.join().unwrap().unwrap_err();
+        assert_eq!(denied.status, 403);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

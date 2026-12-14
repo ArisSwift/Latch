@@ -75,6 +75,51 @@
     window.latchCall('toggleMaximize', {});
   });
 
+  // Approval prompt: shown when an agent wants to run a command that is not
+  // allowlisted yet. Shows agent, secret name and exact command, never values.
+  var approvalBanner = null;
+  window.__latchPendingChanged = function () {
+    window.latchCall('getState', {}).then(function (st) {
+      var list = (st && st.pendingApprovals) || [];
+      if (!approvalBanner) {
+        approvalBanner = document.createElement('div');
+        approvalBanner.className = 'latch-approval-banner';
+        approvalBanner.hidden = true;
+        document.body.appendChild(approvalBanner);
+      }
+      if (!list.length) { approvalBanner.hidden = true; return; }
+      var p = list[0];
+      approvalBanner.innerHTML = '';
+      var txt = document.createElement('div');
+      txt.className = 'latch-approval-text';
+      txt.textContent = (p.agent || 'An agent') + ' wants to run: ' + (p.command || '') + ' with ' + (p.secret || 'a secret') + ' (' + (p.created || 'just now') + ')';
+      approvalBanner.appendChild(txt);
+      function mkBtn(label, cls, fn) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-sm ' + cls;
+        b.textContent = label;
+        b.addEventListener('click', fn);
+        approvalBanner.appendChild(b);
+      }
+      mkBtn('Approve once', 'btn-primary', function () {
+        window.latchCall('approvePending', { id: p.id, always: false }).catch(function () {}).then(function () { window.__latchPendingChanged(); });
+      });
+      mkBtn('Approve always', 'btn-secondary', function () {
+        window.latchCall('approvePending', { id: p.id, always: true }).catch(function () {}).then(function () { window.__latchPendingChanged(); });
+      });
+      mkBtn('Deny', 'btn-danger', function () {
+        window.latchCall('denyPending', { id: p.id }).catch(function () {}).then(function () { window.__latchPendingChanged(); });
+      });
+      var note = document.createElement('span');
+      note.className = 'meta';
+      note.textContent = st.uiLocked ? 'Unlock Latch to decide.' : 'No answer in 2 minutes means deny.';
+      approvalBanner.appendChild(note);
+      approvalBanner.hidden = false;
+    }).catch(function () {});
+  };
+  setInterval(function () { window.__latchPendingChanged(); }, 5000);
+
   // Styled dropdowns. A custom button and menu are built next to the native
   // select and kept in sync with it, so existing code reading select.value
   // keeps working while the popup itself looks like Latch.

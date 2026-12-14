@@ -186,6 +186,8 @@ select[data-latch-select]{appearance:none;-webkit-appearance:none;background-col
 .latch-select-opt{display:block;width:100%;text-align:left;background:transparent;border:none;color:var(--text);padding:8px 10px;border-radius:6px;font-size:14px;font-family:inherit}
 .latch-select-opt:hover{background:var(--card)}
 .latch-select-opt.sel{background:var(--primary-strong);color:var(--on-primary);font-weight:600}
+.latch-approval-banner{position:fixed;top:52px;left:50%;transform:translateX(-50%);z-index:90;background:var(--high);border:1px solid var(--primary-strong);border-radius:12px;padding:12px 16px;display:flex;gap:10px;align-items:center;max-width:min(680px,92vw);flex-wrap:wrap}
+.latch-approval-text{font-size:13px;word-break:break-word}
 /* Real app window behaviour: the page itself never scrolls, only the inside
    content scrolls. The drawn titlebar is the real custom titlebar, and the
    GTK window frame is switched off on the Rust side. */

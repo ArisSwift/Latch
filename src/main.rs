@@ -209,7 +209,40 @@ fn build_window(
         let win2 = window.clone();
         let view2 = webview.clone();
         let app2 = app.clone();
+        let core_poll = core.clone();
+        let seen_pending = Rc::new(RefCell::new(std::collections::HashSet::<String>::new()));
         gtk4::glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
+            {
+                let pendings = core_poll.pending_approvals();
+                let ids: Vec<String> = pendings
+                    .iter()
+                    .filter_map(|p| p.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                    .collect();
+                let mut seen = seen_pending.borrow_mut();
+                let changed = ids.len() != seen.len() || ids.iter().any(|i| !seen.contains(i));
+                if changed {
+                    for p in &pendings {
+                        let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                        if !seen.contains(pid) {
+                            let agent = p.get("agent").and_then(|v| v.as_str()).unwrap_or("an agent");
+                            let secret = p.get("secret").and_then(|v| v.as_str()).unwrap_or("a secret");
+                            let command = p.get("command").and_then(|v| v.as_str()).unwrap_or("");
+                            let n = gtk4::gio::Notification::new("Latch approval needed");
+                            n.set_body(Some(&format!("{agent} wants to run {command} with {secret}")));
+                            app2.send_notification(Some("latch-approval"), &n);
+                        }
+                    }
+                    *seen = ids.into_iter().collect();
+                    drop(seen);
+                    view2.evaluate_javascript(
+                        "window.__latchPendingChanged && window.__latchPendingChanged()",
+                        None,
+                        None,
+                        None::<&gtk4::gio::Cancellable>,
+                        |_| {},
+                    );
+                }
+            }
             loop {
                 match wh_rx.borrow().try_recv() {
                     Ok((id, ok, result)) => eval_result(&view2, id, ok, &result),
