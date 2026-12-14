@@ -66,36 +66,85 @@ Useful command line, for a terminal when the window is closed:
 
 ## Locking, honestly
 
-Locking the vault UI only seals the screen. The service keeps serving agents
-while sealed, which is deliberate: an agent should never stall because a
-window timed out. Serving stops only when Latch quits, or when you pause an
-agent's token (Agents screen, tray menu, or the command line above).
+Locking seals only the window. The service keeps serving agents while sealed,
+which is deliberate: an agent should never stall because the UI timed out.
+Serving stops only when Latch quits, or when you pause an agent's token
+(Agents screen, tray menu, or the command line above).
 
-After the first unlock, the derived vault key is kept in a private file
-(`keystore.key`, owner read/write only) so the service can be serving again
-after a reboot without you typing the password first. That file is the thing
-to protect: anyone who can read it as your user can read the vault. This is a
-solo-machine vault. It stops accidents, like a token landing in chat, it is
-not a seal against another program already running as you with bad intent.
+After the first unlock, the derived vault key is stored in your system
+keyring (Secret Service / KWallet, one entry per vault folder) so the service
+can be serving again after a reboot without you typing the password first.
+Latch checks the keyring first. If an older `keystore.key` file is found, it
+migrates it into the keyring and deletes the file only after proving the
+vault unlocks from the keyring copy. If no keyring is reachable (wallet
+locked, no Secret Service), Latch falls back to that private file
+(owner read/write only) and Settings shows a red warning saying so. Either
+way, that stored key is the thing to protect: anyone who can read it as your
+user, or who is sitting at your unlocked desktop, can reach the vault. This
+is a solo-machine vault. It stops accidents, like a key landing in chat, it
+is not a seal against another program already running as you with bad intent.
+There is no password recovery, ever.
 
 ## Security notes and current limits
 
 - Vault file: PBKDF2-HMAC-SHA256 (600,000 rounds) + ChaCha20-Poly1305 (ring).
-- Agent tokens are stored hashed (SHA-256). The app can never show a token
-  again after creation, it only shows a short fingerprint. Rotating is how a
-  lost token gets replaced.
-- The HTTP endpoint binds 127.0.0.1:8443 (plain HTTP, this machine only).
-  LAN access and HTTPS from the mockups are not built yet. Do not expose this
-  port beyond loopback until they are.
-- Every fetch is written to the serve log (Settings of the vault: who got
-  what, when). Pausing a token cuts access at once, including from the tray.
+- Agent tokens are stored hashed (SHA-256) for authentication. The usable
+  token itself lives only in each agent's private credential file
+  (owner-only, read by the MCP helper on every call), which is why the
+  unlocked window can Reveal or Copy it and `latch agent token NAME` can
+  print it in your own terminal. Rotating replaces it everywhere at once.
+- Agents never receive secret values. The MCP server offers only
+  `list_secrets` (names and metadata) and `run_with_secret` (runs a command
+  with the value injected into its environment). `get_secret` is disabled
+  by design, because anything returned to a model enters its context, chat
+  history, and provider logs.
+- The daemon enforces a per-agent, per-secret command allowlist before any
+  value leaves the vault: default deny, program plus exact or glob-matched
+  arguments, optional pinned host for network tools. Shells, interpreters,
+  `env` and `printenv` are blocked unless you explicitly allow them for that
+  agent and secret. Commands run as argv directly (never through a shell
+  Latch adds), in a clean environment containing only a minimal PATH and the
+  one secret, with a 30 second timeout and a 64 KiB cap per output stream.
+- The first use of a command that is not allowlisted does not run. It waits
+  up to two minutes for your decision from the desktop notification buttons
+  or the banner in the Latch window (approve once, approve always, or deny).
+  No answer means deny, and approving while sealed is allowed, because the
+  unlocked desktop session itself is the gate there, the same trust as the
+  tray emergency pause. Every run, approval, and denial is written to the
+  serve log with agent, secret name, command, and result, never values.
+- Output scrubbing: stdout and stderr are collected into one buffer and the
+  plain value plus its base64, hex, and URL-encoded forms, including values
+  split across lines or streams, are replaced with `[REDACTED]` before
+  anything returns to the agent. The same scrub is applied to serve log
+  entries and webhook payloads. Honest limit: an allowed command could still
+  transform a key in a way no scrubber recognises, so the allowlist and your
+  approval are the real protection, not the redaction.
+- Transports: agent traffic between the MCP helper and the service rides a
+  Unix socket (`latch.sock` in the data dir, socket owner-only, directory
+  owner-only), which websites cannot reach. The TCP endpoint on
+  127.0.0.1:8443 remains for local tooling and is hardened: a valid agent
+  token is required on every route (constant-time compare), any Origin
+  header is rejected, Host must be 127.0.0.1 or localhost on the bound port,
+  no CORS headers are ever sent, and failed token attempts are rate limited
+  per source. It is still plain HTTP on loopback only. LAN access and HTTPS
+  from the mockups are not built yet. Do not expose this port beyond loopback
+  until they are.
 - Webhook alerts (Settings) POST a small JSON event to your URL on blocked
-  hits and token rotations, if you enable those events.
+  hits and token rotations, if you enable those events. Payloads carry names
+  and statuses only, scrubbed like everything else. Use an HTTPS URL if the
+  endpoint is reachable from the internet.
+- Backups contain only `vault.enc`. Keyring entries, the keystore fallback
+  file, and agent credential files are never backed up, because the key is
+  re-derived from your master password on restore, and agents reconnect with
+  fresh credentials afterwards.
 
 ## Data locations
 
-- Vault and keys: `~/.local/share/latch/` (`vault.enc`, `keystore.key`,
-  per-agent credential files under `agents/`, all owner-only).
+- Vault and keys: `~/.local/share/latch/` (`vault.enc`, the agent socket
+  `latch.sock`, per-agent credential files under `agents/`, all owner-only).
+  The vault key itself lives in your system keyring (Secret Service/KWallet);
+  `keystore.key` only appears there as a fallback when no keyring is
+  reachable, and Settings warns you when that happens.
 - Set `LATCH_HOME` to keep a separate vault (used by tests).
 
 ## Build
