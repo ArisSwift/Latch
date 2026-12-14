@@ -29,6 +29,13 @@
         <button class="btn btn-primary" type="button" id="save-btn">Apply changes</button>
       </div>
 
+      <div class="card" id="keyring-warning" hidden style="border-color:var(--error)">
+        <div>
+          <b style="color:var(--error)">System keyring unavailable</b>
+          <span class="meta" style="display:block;margin-top:4px">Latch could not reach the Secret Service or KWallet, so your vault key is stored in its private fallback file (keystore.key, owner-only) instead of the system keyring. Unlock your keyring wallet or check that kwalletd is running, then reopen Latch.</span>
+        </div>
+      </div>
+
       <div class="grid-2">
         <section class="card rise" style="--d:70ms" aria-labelledby="endpoint-title">
           <div class="card-head"><div><h2 class="card-title sans" id="endpoint-title">Local endpoint</h2><p class="card-sub">Bind address and port your apps and agents call.</p></div><span class="pill pill-active" id="listening-pill">Listening</span></div>
@@ -86,6 +93,8 @@
   function applyState(s){
     if(!s)return;
     state=s;
+    var kw=document.getElementById('keyring-warning');
+    if(kw)kw.hidden=!s.keystoreFallback;
     var settings=s.settings||{};
     var port=s.port||settings.port||8443;
     document.getElementById('pill-label').textContent='vault.local:'+port;

@@ -180,6 +180,7 @@ struct Inner {
     ui_locked: bool,
     last_activity: i64,
     file_stamp: Option<SystemTime>,
+    keystore_fallback: bool,
 }
 
 pub struct Core {
@@ -215,6 +216,29 @@ pub fn credential_path(dir: &Path, agent: &str) -> PathBuf {
 
 pub fn socket_path(dir: &Path) -> PathBuf {
     dir.join("latch.sock")
+}
+
+fn keyring_entry(dir: &Path) -> Result<keyring::Entry, String> {
+    // one entry per vault directory, so tests and LATCH_HOME vaults can never
+    // clobber the real vault's key
+    keyring::Entry::new("latch", &format!("vault-key:{}", dir.display())).map_err(|e| e.to_string())
+}
+
+fn keyring_get_key(dir: &Path) -> Option<[u8; 32]> {
+    let entry = keyring_entry(dir).ok()?;
+    let pw = entry.get_password().ok()?;
+    let bytes = hex::decode(pw.trim()).ok()?;
+    if bytes.len() != 32 {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&bytes);
+    Some(key)
+}
+
+fn keyring_set_key(dir: &Path, key: &[u8; 32]) -> Result<(), String> {
+    let entry = keyring_entry(dir)?;
+    entry.set_password(&hex::encode(key)).map_err(|e| e.to_string())
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -562,6 +586,7 @@ impl Core {
                 ui_locked: true,
                 last_activity: now_epoch(),
                 file_stamp: None,
+                keystore_fallback: false,
             }),
         };
         core.load_with_keystore();
@@ -597,6 +622,26 @@ impl Core {
     }
 
     fn load_with_keystore(&self) {
+        let Ok(bytes) = self.read_vault_bytes() else {
+            return;
+        };
+        // keyring first
+        if let Some(key) = keyring_get_key(&self.dir) {
+            if let Ok((data, _)) = decrypt(&key, &bytes) {
+                {
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.data = Some(data);
+                    inner.key = Some(key);
+                    inner.ui_locked = true;
+                    inner.file_stamp = self.file_stamp();
+                    inner.keystore_fallback = false;
+                }
+                // keyring unlock confirmed, any stale file fallback can go
+                let _ = fs::remove_file(keystore_path(&self.dir));
+                return;
+            }
+        }
+        // private file fallback
         let Ok(hexkey) = fs::read_to_string(keystore_path(&self.dir)) else {
             return;
         };
@@ -608,15 +653,26 @@ impl Core {
         }
         let mut key = [0u8; 32];
         key.copy_from_slice(&key_bytes);
-        let Ok(bytes) = self.read_vault_bytes() else {
-            return;
-        };
         if let Ok((data, _)) = decrypt(&key, &bytes) {
-            let mut inner = self.inner.lock().unwrap();
-            inner.data = Some(data);
-            inner.key = Some(key);
-            inner.ui_locked = true;
-            inner.file_stamp = self.file_stamp();
+            {
+                let mut inner = self.inner.lock().unwrap();
+                inner.data = Some(data);
+                inner.key = Some(key);
+                inner.ui_locked = true;
+                inner.file_stamp = self.file_stamp();
+                inner.keystore_fallback = true;
+            }
+            // migrate into the keyring, verify by unlocking from it, and only
+            // then delete the file
+            if keyring_set_key(&self.dir, &key).is_ok() {
+                let verified = keyring_get_key(&self.dir)
+                    .map(|k| k == key && decrypt(&k, &bytes).is_ok())
+                    .unwrap_or(false);
+                if verified {
+                    let _ = fs::remove_file(keystore_path(&self.dir));
+                    self.inner.lock().unwrap().keystore_fallback = false;
+                }
+            }
         }
     }
 
@@ -665,7 +721,18 @@ impl Core {
     }
 
     fn write_keystore(&self, key: &[u8; 32]) -> Result<(), String> {
-        write_restricted(&keystore_path(&self.dir), &hex::encode(key))
+        match keyring_set_key(&self.dir, key) {
+            Ok(()) => {
+                let _ = fs::remove_file(keystore_path(&self.dir));
+                self.inner.lock().unwrap().keystore_fallback = false;
+                Ok(())
+            }
+            Err(_) => {
+                write_restricted(&keystore_path(&self.dir), &hex::encode(key))?;
+                self.inner.lock().unwrap().keystore_fallback = true;
+                Ok(())
+            }
+        }
     }
 
     pub fn setup(&self, password: &str) -> Result<(), String> {
@@ -757,6 +824,7 @@ impl Core {
         self.reload_if_changed(&mut inner);
         inner.last_activity = now_epoch();
         let ui_locked_now = inner.ui_locked;
+        let fallback_now = inner.keystore_fallback;
         let today = self.today_number();
         let Some(data) = inner.data.as_mut() else {
             return json!({
@@ -765,6 +833,7 @@ impl Core {
                 "serving": false,
                 "needsSetup": !self.exists(),
                 "needsAgent": false,
+                "keystoreFallback": self.exists(),
                 "pendingApprovals": [],
                 "port": read_port(&self.dir),
                 "secrets": [],
@@ -842,6 +911,7 @@ impl Core {
             "serving": true,
             "needsSetup": false,
             "needsAgent": data.agents.is_empty(),
+            "keystoreFallback": fallback_now,
             "pendingApprovals": self.pending_approvals(),
             "port": st.port,
             "secrets": secrets,
