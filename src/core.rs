@@ -785,6 +785,49 @@ impl Core {
         self.inner.lock().unwrap().ui_locked = true;
     }
 
+    pub fn backup_to(&self, dest: &Path) -> Result<PathBuf, String> {
+        let src = vault_path(&self.dir);
+        if !src.exists() {
+            return Err("no vault to back up yet; set one up first".to_string());
+        }
+        if let Some(parent) = dest.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| format!("create backup folder: {e}"))?;
+            }
+        }
+        fs::copy(&src, dest).map_err(|e| format!("write backup: {e}"))?;
+        Ok(dest.to_path_buf())
+    }
+
+    pub fn restore_from(&self, src: &Path, confirmed: bool) -> Result<(), String> {
+        if !confirmed {
+            return Err("restore cancelled".to_string());
+        }
+        let bytes = fs::read(src).map_err(|e| format!("read backup: {e}"))?;
+        if !bytes.starts_with(MAGIC) || bytes.len() < MAGIC.len() + SALT_LEN + 12 + 16 {
+            return Err("that file is not a latch vault backup".to_string());
+        }
+        fs::create_dir_all(&self.dir).map_err(|e| format!("create data dir: {e}"))?;
+        let current = vault_path(&self.dir);
+        if current.exists() {
+            let bak = self.dir.join("vault.enc.bak");
+            fs::copy(&current, &bak).map_err(|e| format!("write safety copy: {e}"))?;
+        }
+        let tmp = self.dir.join("vault.enc.restore-tmp");
+        fs::write(&tmp, &bytes).map_err(|e| format!("write restored vault: {e}"))?;
+        fs::rename(&tmp, &current).map_err(|e| format!("store restored vault: {e}"))?;
+        write_port_config(&self.dir, DEFAULT_PORT);
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.data = None;
+            inner.key = None;
+            inner.ui_locked = true;
+            inner.file_stamp = self.file_stamp();
+            inner.keystore_fallback = false;
+        }
+        Ok(())
+    }
+
     fn maybe_auto_seal(&self) {
         let mut inner = self.inner.lock().unwrap();
         if inner.ui_locked {
@@ -1905,6 +1948,14 @@ impl Core {
             "testWebhook" => self.test_webhook(),
             "testServe" => self.test_serve(),
             "killSwitch" => self.kill_switch(),
+            "backupVault" => {
+                let dest = PathBuf::from(get_str("path"));
+                if dest.as_os_str().is_empty() {
+                    return Err("backup path required".to_string());
+                }
+                let written = self.backup_to(&dest)?;
+                Ok(json!({"ok": true, "path": written.to_string_lossy()}))
+            }
             _ => Err(format!("unknown action {action}")),
         }
     }

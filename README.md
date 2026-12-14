@@ -26,6 +26,21 @@ live in `Designs/mockups/`.
    enter its chat, thoughts, or session history. There is deliberately no
    tool that hands a value to the model.
 
+## Backup and restore
+
+```sh
+latch backup PATH     # copy the encrypted vault file to PATH
+latch restore PATH    # asks for a typed yes, copies PATH over the vault
+```
+
+Restore first copies any current vault to `vault.enc.bak` inside the data
+dir, so a bad restore never leaves you without the previous vault. Only
+`vault.enc` is backed up or restored. Your keystore file and keyring entries
+are deliberately NOT backed up, because the vault key is derived from your
+master password: after a restore you unlock with that password and Latch
+stores the key afresh. Agent credential files for the MCP helper also stay
+behind, run Connect again for an agent after restoring onto a new machine.
+
 ## How it runs
 
 - `latch` opens the window, the tray icon and the service together.

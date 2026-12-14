@@ -55,6 +55,12 @@
         </section>
       </div>
 
+      <section class="card rise" style="--d:170ms" aria-labelledby="backup-title">
+        <div class="card-head"><div><h2 class="card-title sans" id="backup-title">Backup vault</h2><p class="card-sub">Copy only the encrypted vault file to a destination you choose. Your keystore and keyring entries are never backed up, the key comes back from your master password when you restore.</p></div><button class="btn btn-primary btn-sm" type="button" id="backup-btn">Back up vault</button></div>
+        <div class="field"><label for="backup-path">Backup destination</label><input class="mono" id="backup-path" type="text" placeholder="/home/arisxyn/backups/latch-vault.enc"></div>
+        <div class="serve-response" id="backup-response"><span id="backup-response-text"></span><span class="meta" id="backup-response-meta"></span></div>
+      </section>
+
       <section class="card rise" style="--d:190ms" aria-labelledby="webhook-title">
         <div class="card-head"><div><h2 class="card-title sans" id="webhook-title">Webhook alerts</h2><p class="card-sub">Send a lightweight JSON POST to ntfy, Discord, or Telegram whenever a key is rotated or blocked.</p></div><button class="btn btn-primary btn-sm" type="button" id="test-webhook">Send test ping</button></div>
         <div class="field"><label for="cfg-webhook">Webhook URL</label><input class="mono" id="cfg-webhook" type="url" value="https://ntfy.sh/latch-personal-vault"></div>
@@ -168,6 +174,20 @@
   });
   document.getElementById('seal-btn').addEventListener('click',function(){
     window.latchCall('lockUi',{}).catch(function(){}).then(function(){window.latchGo('login.html');});
+  });
+  document.getElementById('backup-btn').addEventListener('click',function(){
+    var path=document.getElementById('backup-path').value.trim();
+    var resp=document.getElementById('backup-response'), txt=document.getElementById('backup-response-text'), meta=document.getElementById('backup-response-meta');
+    if(!path){txt.textContent='Enter a backup path first'; meta.textContent=''; resp.classList.add('show'); return;}
+    window.latchCall('backupVault',{path:path}).then(function(r){
+      txt.textContent='Backed up to '+(r.path||path);
+      meta.textContent='Keystore and keyring not included';
+      resp.classList.add('show');
+    }).catch(function(err){
+      txt.textContent=errText(err,'Backup failed');
+      meta.textContent='';
+      resp.classList.add('show');
+    });
   });
   document.getElementById('lock-btn').addEventListener('click',function(e){
     e.preventDefault();

@@ -348,6 +348,106 @@ fn cli_secret_set(core: &Core, args: &[String]) -> i32 {
     }
 }
 
+fn cli_backup(core: &Core, args: &[String]) -> i32 {
+    let path = match args.get(1) {
+        Some(p) => p.clone(),
+        None => {
+            eprintln!("usage: latch backup PATH");
+            return 1;
+        }
+    };
+    match core.backup_to(std::path::Path::new(&path)) {
+        Ok(written) => {
+            println!(
+                "backed up vault to {} (keystore and keyring are not included; unlock with your master password after restoring)",
+                written.display()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("latch backup: {e}");
+            1
+        }
+    }
+}
+
+fn cli_restore(core: &Core, args: &[String]) -> i32 {
+    use std::io::Write as _;
+    let path = match args.get(1) {
+        Some(p) => p.clone(),
+        None => {
+            eprintln!("usage: latch restore PATH");
+            return 1;
+        }
+    };
+    print!("Restore vault from {path}? Any current vault is first copied to vault.enc.bak in the data dir. Type yes to continue: ");
+    let _ = std::io::stdout().flush();
+    use std::io::BufRead as _;
+    let mut answer = String::new();
+    let mut stdin = std::io::stdin().lock();
+    if stdin.read_line(&mut answer).is_err() {
+        eprintln!("latch restore: could not read confirmation");
+        return 1;
+    }
+    let answer = answer.trim().to_ascii_lowercase();
+    if answer != "yes" && answer != "y" {
+        println!("restore cancelled");
+        return 1;
+    }
+    match core.restore_from(std::path::Path::new(&path), true) {
+        Ok(()) => {
+            println!("restored vault from {path}; unlock it with your master password");
+            0
+        }
+        Err(e) => {
+            eprintln!("latch restore: {e}");
+            1
+        }
+    }
+}
+
+fn cli_unlock(core: &Core) -> i32 {
+    let password = match std::env::var("LATCH_PASSWORD") {
+        Ok(p) if !p.is_empty() => p,
+        _ => {
+            eprintln!("latch unlock: set LATCH_PASSWORD in the environment first");
+            return 1;
+        }
+    };
+    match core.unlock(&password) {
+        Ok(()) => {
+            println!("vault unlocked");
+            0
+        }
+        Err(e) => {
+            eprintln!("latch unlock: {e}");
+            1
+        }
+    }
+}
+
+fn cli_secret_list(core: &Core) -> i32 {
+    core.force_unlock_ui_for_cli();
+    let state = core.snapshot();
+    match state.get("secrets").and_then(|v| v.as_array()) {
+        Some(list) => {
+            for s in list {
+                println!(
+                    "{} {} hits={}",
+                    s.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                    s.get("masked").and_then(|v| v.as_str()).unwrap_or(""),
+                    s.get("hits").and_then(|v| v.as_u64()).unwrap_or(0)
+                );
+            }
+            0
+        }
+        None => {
+            eprintln!("latch secret list: vault not serving");
+            1
+        }
+    }
+}
+
 fn split_cmdline(s: &str) -> Vec<String> {
     let mut tokens: Vec<String> = Vec::new();
     let mut current = String::new();
@@ -704,8 +804,14 @@ fn main() {
     match first.as_str() {
         "init" => std::process::exit(cli_init(&core)),
         "status" => std::process::exit(cli_status(&core)),
+        "unlock" => std::process::exit(cli_unlock(&core)),
+        "backup" => std::process::exit(cli_backup(&core, &args)),
+        "restore" => std::process::exit(cli_restore(&core, &args)),
         "secret" if args.get(1).map(|s| s.as_str()) == Some("set") => {
             std::process::exit(cli_secret_set(&core, &args))
+        }
+        "secret" if args.get(1).map(|s| s.as_str()) == Some("list") => {
+            std::process::exit(cli_secret_list(&core))
         }
         "secret" if args.get(1).map(|s| s.as_str()) == Some("allow") => {
             std::process::exit(cli_secret_allow(&core, &args))
