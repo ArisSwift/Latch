@@ -29,10 +29,10 @@
         <button class="btn btn-primary" type="button" id="save-btn">Apply changes</button>
       </div>
 
-      <div class="card" id="keyring-warning" hidden style="border-color:var(--error)">
+      <div class="card" id="keyring-warning" hidden>
         <div>
-          <b style="color:var(--error)">System keyring unavailable</b>
-          <span class="meta" style="display:block;margin-top:4px">Latch could not reach the Secret Service or KWallet, so your vault key is stored in its private fallback file (keystore.key, owner-only) instead of the system keyring. Unlock your keyring wallet or check that kwalletd is running, then reopen Latch.</span>
+          <b>Private key file in use</b>
+          <span class="meta" style="display:block;margin-top:4px">Latch deliberately does not use KDE Wallet, GNOME Keyring, or any system wallet. Its vault key lives in the owner-only keystore.key file in the data dir, so the service can start serving on boot with no wallet prompt. Protect that file like a password.</span>
         </div>
       </div>
 

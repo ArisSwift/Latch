@@ -236,9 +236,21 @@ fn keyring_get_key(dir: &Path) -> Option<[u8; 32]> {
     Some(key)
 }
 
-fn keyring_set_key(dir: &Path, key: &[u8; 32]) -> Result<(), String> {
-    let entry = keyring_entry(dir)?;
-    entry.set_password(&hex::encode(key)).map_err(|e| e.to_string())
+fn keyring_delete_key(dir: &Path) {
+    if let Ok(entry) = keyring_entry(dir) {
+        let _ = entry.delete_credential();
+    }
+}
+
+fn read_keystore_file(dir: &Path) -> Option<[u8; 32]> {
+    let hexkey = fs::read_to_string(keystore_path(dir)).ok()?;
+    let bytes = hex::decode(hexkey.trim()).ok()?;
+    if bytes.len() != 32 {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&bytes);
+    Some(key)
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -625,53 +637,36 @@ impl Core {
         let Ok(bytes) = self.read_vault_bytes() else {
             return;
         };
-        // keyring first
-        if let Some(key) = keyring_get_key(&self.dir) {
+        // Latch is file-only by design: the private keystore file is the
+        // normal store and no system wallet is consulted for writing. The
+        // keyring is read one last time only to rescue a key migrated there
+        // by an older build back into the file.
+        if let Some(key) = read_keystore_file(&self.dir) {
             if let Ok((data, _)) = decrypt(&key, &bytes) {
-                {
-                    let mut inner = self.inner.lock().unwrap();
-                    inner.data = Some(data);
-                    inner.key = Some(key);
-                    inner.ui_locked = true;
-                    inner.file_stamp = self.file_stamp();
-                    inner.keystore_fallback = false;
-                }
-                // keyring unlock confirmed, any stale file fallback can go
-                let _ = fs::remove_file(keystore_path(&self.dir));
-                return;
-            }
-        }
-        // private file fallback
-        let Ok(hexkey) = fs::read_to_string(keystore_path(&self.dir)) else {
-            return;
-        };
-        let Ok(key_bytes) = hex::decode(hexkey.trim()) else {
-            return;
-        };
-        if key_bytes.len() != 32 {
-            return;
-        }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&key_bytes);
-        if let Ok((data, _)) = decrypt(&key, &bytes) {
-            {
                 let mut inner = self.inner.lock().unwrap();
                 inner.data = Some(data);
                 inner.key = Some(key);
                 inner.ui_locked = true;
                 inner.file_stamp = self.file_stamp();
                 inner.keystore_fallback = true;
+                return;
             }
-            // migrate into the keyring, verify by unlocking from it, and only
-            // then delete the file
-            if keyring_set_key(&self.dir, &key).is_ok() {
-                let verified = keyring_get_key(&self.dir)
-                    .map(|k| k == key && decrypt(&k, &bytes).is_ok())
-                    .unwrap_or(false);
+        }
+        if let Some(key) = keyring_get_key(&self.dir) {
+            if let Ok((data, _)) = decrypt(&key, &bytes) {
+                let verified = write_restricted(&keystore_path(&self.dir), &hex::encode(key)).is_ok()
+                    && read_keystore_file(&self.dir)
+                        .map(|k| k == key && decrypt(&k, &bytes).is_ok())
+                        .unwrap_or(false);
                 if verified {
-                    let _ = fs::remove_file(keystore_path(&self.dir));
-                    self.inner.lock().unwrap().keystore_fallback = false;
+                    keyring_delete_key(&self.dir);
                 }
+                let mut inner = self.inner.lock().unwrap();
+                inner.data = Some(data);
+                inner.key = Some(key);
+                inner.ui_locked = true;
+                inner.file_stamp = self.file_stamp();
+                inner.keystore_fallback = true;
             }
         }
     }
@@ -721,18 +716,9 @@ impl Core {
     }
 
     fn write_keystore(&self, key: &[u8; 32]) -> Result<(), String> {
-        match keyring_set_key(&self.dir, key) {
-            Ok(()) => {
-                let _ = fs::remove_file(keystore_path(&self.dir));
-                self.inner.lock().unwrap().keystore_fallback = false;
-                Ok(())
-            }
-            Err(_) => {
-                write_restricted(&keystore_path(&self.dir), &hex::encode(key))?;
-                self.inner.lock().unwrap().keystore_fallback = true;
-                Ok(())
-            }
-        }
+        write_restricted(&keystore_path(&self.dir), &hex::encode(key))?;
+        self.inner.lock().unwrap().keystore_fallback = true;
+        Ok(())
     }
 
     pub fn setup(&self, password: &str) -> Result<(), String> {

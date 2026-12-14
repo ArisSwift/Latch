@@ -71,15 +71,14 @@ which is deliberate: an agent should never stall because the UI timed out.
 Serving stops only when Latch quits, or when you pause an agent's token
 (Agents screen, tray menu, or the command line above).
 
-After the first unlock, the derived vault key is stored in your system
-keyring (Secret Service / KWallet, one entry per vault folder) so the service
-can be serving again after a reboot without you typing the password first.
-Latch checks the keyring first. If an older `keystore.key` file is found, it
-migrates it into the keyring and deletes the file only after proving the
-vault unlocks from the keyring copy. If no keyring is reachable (wallet
-locked, no Secret Service), Latch falls back to that private file
-(owner read/write only) and Settings shows a red warning saying so. Either
-way, that stored key is the thing to protect: anyone who can read it as your
+After the first unlock, the derived vault key is kept in a private file
+(`keystore.key`, owner read/write only) so the service can be serving again
+after a reboot without you typing the password first. Latch deliberately
+does not use any system wallet, neither KDE Wallet nor GNOME Keyring nor
+the Secret Service behind them, so no wallet prompt or locked wallet can
+ever stall boot serving. (Vaults built by older versions that stored the
+key in a keyring instead are migrated back to the file on load.) That
+stored key is the thing to protect: anyone who can read it as your
 user, or who is sitting at your unlocked desktop, can reach the vault. This
 is a solo-machine vault. It stops accidents, like a key landing in chat, it
 is not a seal against another program already running as you with bad intent.
@@ -142,9 +141,8 @@ There is no password recovery, ever.
 
 - Vault and keys: `~/.local/share/latch/` (`vault.enc`, the agent socket
   `latch.sock`, per-agent credential files under `agents/`, all owner-only).
-  The vault key itself lives in your system keyring (Secret Service/KWallet);
-  `keystore.key` only appears there as a fallback when no keyring is
-  reachable, and Settings warns you when that happens.
+  The vault key itself lives in `keystore.key` there, owner-only, by design.
+  Latch does not use any system wallet.
 - Set `LATCH_HOME` to keep a separate vault (used by tests).
 
 ## Build
