@@ -50,6 +50,10 @@ impl ksni::Tray for LatchTray {
         "latch".to_string()
     }
 
+    fn icon_name(&self) -> String {
+        "latch".to_string()
+    }
+
     fn title(&self) -> String {
         if !self.core.exists() {
             "Latch (set up needed)".to_string()
