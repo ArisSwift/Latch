@@ -213,6 +213,23 @@ pub fn credential_path(dir: &Path, agent: &str) -> PathBuf {
     dir.join("agents").join(format!("{agent}.token"))
 }
 
+pub fn socket_path(dir: &Path) -> PathBuf {
+    dir.join("latch.sock")
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let mut diff: u32 = (ab.len() ^ bb.len()) as u32;
+    let max = ab.len().max(bb.len());
+    for i in 0..max {
+        let x = ab.get(i).copied().unwrap_or(0);
+        let y = bb.get(i).copied().unwrap_or(0);
+        diff |= (x ^ y) as u32;
+    }
+    diff == 0
+}
+
 pub fn read_port(dir: &Path) -> u16 {
     if let Ok(text) = fs::read_to_string(config_path(dir)) {
         if let Ok(v) = serde_json::from_str::<Value>(&text) {
@@ -1658,10 +1675,21 @@ impl Core {
             return Err(ServeError::new(401, "missing bearer token"));
         }
         let hash = token_hash(token);
-        match data.agents.iter().find(|a| a.token_hash == hash) {
+        match data.agents.iter().find(|a| constant_time_eq(&a.token_hash, &hash)) {
             Some(agent) => Ok(agent.name.clone()),
             None => Err(ServeError::new(401, "invalid token")),
         }
+    }
+
+    pub fn token_is_valid(&self, token: &str) -> bool {
+        if token.is_empty() {
+            return false;
+        }
+        let mut inner = self.inner.lock().unwrap();
+        self.reload_if_changed(&mut inner);
+        let Some(data) = inner.data.as_ref() else { return false };
+        let hash = token_hash(token);
+        data.agents.iter().any(|a| constant_time_eq(&a.token_hash, &hash))
     }
 
     pub fn serve_list(&self, token: &str) -> Result<Value, ServeError> {

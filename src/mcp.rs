@@ -1,4 +1,4 @@
-use crate::core::{credential_path, data_dir, read_port, scrub_secret_forms};
+use crate::core::{credential_path, data_dir, scrub_secret_forms, socket_path};
 use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
 use std::time::Duration;
@@ -77,7 +77,7 @@ struct McpClient {
     // re-read on every call so a token rotation in Latch takes effect in this
     // already-running session without restarting the agent client
     credential_path: std::path::PathBuf,
-    port: u16,
+    socket_path: std::path::PathBuf,
 }
 
 impl McpClient {
@@ -89,40 +89,45 @@ impl McpClient {
 
     fn call(&self, path: &str) -> Result<String, String> {
         let token = self.token()?;
-        let url = format!("http://127.0.0.1:{}/v1/secrets{}", self.port, path);
-        let agent = ureq::Agent::new_with_config(
-            ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(10)))
-                .http_status_as_error(false)
-                .build(),
+        // agent traffic rides the private Unix socket in the data dir, never
+        // the TCP port a website could reach
+        let mut stream = std::os::unix::net::UnixStream::connect(&self.socket_path).map_err(|e| {
+            format!("cannot reach latch socket {} ({e})", self.socket_path.display())
+        })?;
+        let request = format!(
+            "GET /v1/secrets{path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
         );
-        let resp = agent
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", token))
-            .call();
-        match resp {
-            Ok(mut r) => {
-                let status = r.status().as_u16();
-                let body = r.body_mut().read_to_string().map_err(|e| format!("read failed: {e}"))?;
-                if status == 200 {
-                    return Ok(body);
-                }
-                // surface the daemon's own error wording (names and codes only, never values)
-                if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
-                    if let Some(msg) = parsed.get("error").and_then(|v| v.as_str()) {
-                        return Err(msg.to_string());
-                    }
-                }
-                Err(match status {
-                    423 => "latch vault is locked; ask Aris to unlock it, then retry".to_string(),
-                    403 => "latch denied this: the agent token is paused or may not read that secret".to_string(),
-                    401 => "latch rejected the agent token; it may have been rotated, ask Aris to reconnect".to_string(),
-                    404 => "latch has no secret with that name".to_string(),
-                    other => format!("latch returned {other}"),
-                })
-            }
-            Err(e) => Err(format!("cannot reach latch at 127.0.0.1:{} ({})", self.port, e)),
+        stream
+            .write_all(request.as_bytes())
+            .map_err(|e| format!("write to latch socket failed: {e}"))?;
+        let mut raw = String::new();
+        stream
+            .read_to_string(&mut raw)
+            .map_err(|e| format!("read from latch socket failed: {e}"))?;
+        let mut parts = raw.splitn(2, "\r\n\r\n");
+        let head = parts.next().unwrap_or("");
+        let body = parts.next().unwrap_or("").to_string();
+        let status: u16 = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        if status == 200 {
+            return Ok(body);
         }
+        // surface the daemon's own error wording (names and codes only, never values)
+        if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+            if let Some(msg) = parsed.get("error").and_then(|v| v.as_str()) {
+                return Err(msg.to_string());
+            }
+        }
+        Err(match status {
+            423 => "latch vault is locked; ask Aris to unlock it, then retry".to_string(),
+            403 => "latch denied this: the agent token is paused or may not read that secret".to_string(),
+            401 => "latch rejected the agent token; it may have been rotated, ask Aris to reconnect".to_string(),
+            404 => "latch has no secret with that name".to_string(),
+            other => format!("latch returned {other}"),
+        })
     }
 
     fn tools_list(&self) -> Value {
@@ -285,7 +290,7 @@ pub fn run_stdio(agent: String) -> i32 {
         eprintln!("latch-mcp: no credential for agent '{agent}' at {}. Connect the agent in Latch first.", cred_path.display());
         return 1;
     }
-    let client = McpClient { credential_path: cred_path, port: read_port(&dir) };
+    let client = McpClient { credential_path: cred_path, socket_path: socket_path(&dir) };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {

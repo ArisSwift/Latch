@@ -23,6 +23,7 @@ static BACKGROUND: AtomicBool = AtomicBool::new(false);
 
 struct ServerCtl {
     flag: Arc<AtomicBool>,
+    unix_flag: Arc<AtomicBool>,
     port: u16,
 }
 
@@ -33,19 +34,28 @@ fn start_server(core: Arc<Core>, port: u16) -> Arc<AtomicBool> {
     flag
 }
 
+fn start_unix_server(core: Arc<Core>) -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    let f = flag.clone();
+    let path = core::socket_path(core.dir());
+    std::thread::spawn(move || server::run_unix(core, path, f));
+    flag
+}
+
 fn restart_server(ctl: &Arc<Mutex<ServerCtl>>, core: Arc<Core>, new_port: u16) {
-    let old_flag = {
+    {
         let guard = ctl.lock().unwrap();
         guard.flag.store(true, Ordering::Relaxed);
-        guard.flag.clone()
-    };
-    let _ = old_flag;
+        guard.unix_flag.store(true, Ordering::Relaxed);
+    }
     let ctl2 = ctl.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(400));
         let flag = start_server(core.clone(), new_port);
+        let unix_flag = start_unix_server(core.clone());
         let mut guard = ctl2.lock().unwrap();
         guard.flag = flag;
+        guard.unix_flag = unix_flag;
         guard.port = new_port;
     });
 }
@@ -716,6 +726,7 @@ fn main() {
         "serve" => {
             // headless daemon only (no window, no tray), used for tests and servers
             let _flag = start_server(core.clone(), core.port());
+            let _unix_flag = start_unix_server(core.clone());
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(3600));
             }
@@ -729,7 +740,8 @@ fn main() {
 
     let port = core.port();
     let flag = start_server(core.clone(), port);
-    let ctl = Arc::new(Mutex::new(ServerCtl { flag, port }));
+    let unix_flag = start_unix_server(core.clone());
+    let ctl = Arc::new(Mutex::new(ServerCtl { flag, unix_flag, port }));
     let (tray_tx, tray_rx) = std::sync::mpsc::channel::<String>();
     let (wh_tx, wh_rx) = std::sync::mpsc::channel::<(i64, bool, Value)>();
     tray::spawn(core.clone(), tray_tx);
