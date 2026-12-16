@@ -2,7 +2,10 @@ mod core;
 mod mcp;
 mod server;
 mod shell;
+#[cfg(not(feature = "wry-shell"))]
 mod shell_gtk;
+#[cfg(feature = "wry-shell")]
+mod shell_wry;
 mod tray;
 
 use core::Core;
