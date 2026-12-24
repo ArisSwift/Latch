@@ -1830,7 +1830,9 @@ dependencies = [
  "tao",
  "ureq",
  "webkit6",
+ "windows-sys 0.61.2",
  "wry",
+ "zbus 5.19.0",
 ]
 
 [[package]]

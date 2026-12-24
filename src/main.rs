@@ -1,5 +1,7 @@
 mod core;
 mod mcp;
+#[cfg(feature = "wry-shell")]
+mod notify;
 mod server;
 mod shell;
 #[cfg(not(feature = "wry-shell"))]
@@ -7,6 +9,12 @@ mod shell_gtk;
 #[cfg(feature = "wry-shell")]
 mod shell_wry;
 mod tray;
+#[cfg(target_os = "linux")]
+mod tray_linux;
+#[cfg(target_os = "macos")]
+mod tray_macos;
+#[cfg(target_os = "windows")]
+mod tray_windows;
 
 use core::Core;
 use serde_json::Value;

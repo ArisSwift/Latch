@@ -223,9 +223,7 @@ fn build_window(
                         }
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        return gtk4::glib::ControlFlow::Break
-                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
                 }
             }
             gtk4::glib::ControlFlow::Continue

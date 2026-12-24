@@ -19,6 +19,7 @@ use wry::{
 enum UserEvent {
     Ipc(String),
     Poll,
+    Raise,
     WebhookDone(i64, bool, String),
 }
 
@@ -141,6 +142,8 @@ pub(crate) fn run_gui(
     });
 
     let webhook_proxy = proxy.clone();
+    let raise_proxy = proxy.clone();
+    let notifier = crate::notify::platform();
     let mut seen_pending: HashSet<String> = HashSet::new();
 
     event_loop.run(move |event, _event_loop, control_flow| {
@@ -212,6 +215,10 @@ pub(crate) fn run_gui(
             Event::UserEvent(UserEvent::WebhookDone(id, ok, payload_string)) => {
                 eval_result(&webview, id, ok, &payload_string);
             }
+            Event::UserEvent(UserEvent::Raise) => {
+                window.set_visible(true);
+                window.set_focus();
+            }
             Event::UserEvent(UserEvent::Poll) => {
                 let pendings = core.pending_approvals();
                 let ids: Vec<String> = pendings
@@ -228,6 +235,21 @@ pub(crate) fn run_gui(
                             let secret =
                                 p.get("secret").and_then(|v| v.as_str()).unwrap_or("a secret");
                             eprintln!("latch: approval needed, {agent} wants to use {secret}");
+                            let proxy_raise = raise_proxy.clone();
+                            let fallback: crate::notify::Fallback = Arc::new(move || {
+                                let _ = proxy_raise.send_event(UserEvent::Raise);
+                            });
+                            let actionable = notifier.notify(
+                                core.clone(),
+                                pid.to_string(),
+                                agent.to_string(),
+                                secret.to_string(),
+                                fallback,
+                            );
+                            if !actionable {
+                                window.set_visible(true);
+                                window.set_focus();
+                            }
                         }
                     }
                     seen_pending = ids.into_iter().collect();
@@ -255,10 +277,7 @@ pub(crate) fn run_gui(
                             }
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            *control_flow = ControlFlow::Exit;
-                            return;
-                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
                     }
                 }
                 let _ = &webhook_tx;
