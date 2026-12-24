@@ -34,19 +34,74 @@ pub fn fmt_ago(ts: Option<i64>) -> String {
     }
 }
 
+pub fn home_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(v) = std::env::var("USERPROFILE") {
+            if !v.is_empty() {
+                return PathBuf::from(v);
+            }
+        }
+        if let Ok(v) = std::env::var("HOME") {
+            if !v.is_empty() {
+                return PathBuf::from(v);
+            }
+        }
+        std::env::temp_dir()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(v) = std::env::var("HOME") {
+            if !v.is_empty() {
+                return PathBuf::from(v);
+            }
+        }
+        std::env::temp_dir()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn default_data_dir() -> PathBuf {
+    if let Ok(v) = std::env::var("LOCALAPPDATA") {
+        if !v.is_empty() {
+            return PathBuf::from(v).join("Latch");
+        }
+    }
+    if let Ok(v) = std::env::var("APPDATA") {
+        if !v.is_empty() {
+            return PathBuf::from(v).join("Latch");
+        }
+    }
+    home_dir().join("AppData").join("Local").join("Latch")
+}
+
+#[cfg(target_os = "macos")]
+fn default_data_dir() -> PathBuf {
+    home_dir().join("Library").join("Application Support").join("Latch")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn default_data_dir() -> PathBuf {
+    if let Ok(v) = std::env::var("XDG_DATA_HOME") {
+        if !v.is_empty() {
+            return PathBuf::from(v).join("latch");
+        }
+    }
+    home_dir().join(".local").join("share").join("latch")
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+fn default_data_dir() -> PathBuf {
+    home_dir().join("latch")
+}
+
 pub fn data_dir() -> PathBuf {
     if let Ok(v) = std::env::var("LATCH_HOME") {
         if !v.is_empty() {
             return PathBuf::from(v);
         }
     }
-    if let Ok(v) = std::env::var("XDG_DATA_HOME") {
-        if !v.is_empty() {
-            return PathBuf::from(v).join("latch");
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".local/share/latch")
+    default_data_dir()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -218,12 +273,14 @@ pub fn socket_path(dir: &Path) -> PathBuf {
     dir.join("latch.sock")
 }
 
+#[cfg(target_os = "linux")]
 fn keyring_entry(dir: &Path) -> Result<keyring::Entry, String> {
     // one entry per vault directory, so tests and LATCH_HOME vaults can never
     // clobber the real vault's key
     keyring::Entry::new("latch", &format!("vault-key:{}", dir.display())).map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "linux")]
 fn keyring_get_key(dir: &Path) -> Option<[u8; 32]> {
     let entry = keyring_entry(dir).ok()?;
     let pw = entry.get_password().ok()?;
@@ -236,6 +293,7 @@ fn keyring_get_key(dir: &Path) -> Option<[u8; 32]> {
     Some(key)
 }
 
+#[cfg(target_os = "linux")]
 fn keyring_delete_key(dir: &Path) {
     if let Ok(entry) = keyring_entry(dir) {
         let _ = entry.delete_credential();
@@ -578,12 +636,15 @@ pub fn scrub_secret_forms(text: &str, secret: &str) -> String {
 }
 
 fn write_restricted(path: &Path, contents: &str) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
     fs::write(path, contents).map_err(|e| format!("write {}: {e}", path.display()))?;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
     Ok(())
 }
 
@@ -652,6 +713,7 @@ impl Core {
                 return;
             }
         }
+        #[cfg(target_os = "linux")]
         if let Some(key) = keyring_get_key(&self.dir) {
             if let Ok((data, _)) = decrypt(&key, &bytes) {
                 let verified = write_restricted(&keystore_path(&self.dir), &hex::encode(key)).is_ok()
@@ -1489,7 +1551,7 @@ impl Core {
     }
 
     fn write_client_config(&self, client: &str, agent: &str, exe: &str) -> String {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        let home = home_dir();
         let merge_into = |path: PathBuf, key: &str, value: Value| -> String {
             let mut root = fs::read_to_string(&path)
                 .ok()
@@ -1517,12 +1579,12 @@ impl Core {
         };
         match client {
             "OpenCode" => merge_into(
-                PathBuf::from(&home).join(".config/opencode/opencode.json"),
+                home.join(".config/opencode/opencode.json"),
                 "mcp",
                 json!({"type": "local", "command": [exe, "mcp", "--agent", agent], "enabled": true}),
             ),
             "Claude" => merge_into(
-                PathBuf::from(&home).join(".claude.json"),
+                home.join(".claude.json"),
                 "mcpServers",
                 json!({"command": exe, "args": ["mcp", "--agent", agent]}),
             ),

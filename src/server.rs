@@ -3,6 +3,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+#[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -259,6 +260,7 @@ pub fn run(core: Arc<Core>, port: u16, shutdown: Arc<AtomicBool>) {
     }
 }
 
+#[cfg(unix)]
 pub fn run_unix(core: Arc<Core>, path: std::path::PathBuf, shutdown: Arc<AtomicBool>) {
     use std::os::unix::fs::PermissionsExt as _;
     if let Some(parent) = path.parent() {

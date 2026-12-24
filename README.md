@@ -76,7 +76,7 @@ After the first unlock, the derived vault key is kept in a private file
 after a reboot without you typing the password first. Latch deliberately
 does not use any system wallet, neither KDE Wallet nor GNOME Keyring nor
 the Secret Service behind them, so no wallet prompt or locked wallet can
-ever stall boot serving. (Vaults built by older versions that stored the
+ever stall boot serving. (Linux vaults built by older versions that stored the
 key in a keyring instead are migrated back to the file on load.) That
 stored key is the thing to protect: anyone who can read it as your
 user, or who is sitting at your unlocked desktop, can reach the vault. This
@@ -102,8 +102,9 @@ There is no password recovery, ever.
   arguments, optional pinned host for network tools. Shells, interpreters,
   `env` and `printenv` are blocked unless you explicitly allow them for that
   agent and secret. Commands run as argv directly (never through a shell
-  Latch adds), in a clean environment containing only a minimal PATH and the
-  one secret, with a 30 second timeout and a 64 KiB cap per output stream.
+  Latch adds), in a clean environment containing only a minimal PATH for the
+  platform and the one secret, with a 30 second timeout and a 64 KiB cap per
+  output stream.
 - The first use of a command that is not allowlisted does not run. It waits
   up to two minutes for your decision from the desktop notification buttons
   or the banner in the Latch window (approve once, approve always, or deny).
@@ -118,16 +119,18 @@ There is no password recovery, ever.
   entries and webhook payloads. Honest limit: an allowed command could still
   transform a key in a way no scrubber recognises, so the allowlist and your
   approval are the real protection, not the redaction.
-- Transports: agent traffic between the MCP helper and the service rides a
-  Unix socket (`latch.sock` in the data dir, socket owner-only, directory
-  owner-only), which websites cannot reach. The TCP endpoint on
-  127.0.0.1:8443 remains for local tooling and is hardened: a valid agent
-  token is required on every route (constant-time compare), any Origin
-  header is rejected, Host must be 127.0.0.1 or localhost on the bound port,
-  no CORS headers are ever sent, and failed token attempts are rate limited
-  per source. It is still plain HTTP on loopback only. LAN access and HTTPS
-  from the mockups are not built yet. Do not expose this port beyond loopback
-  until they are.
+- Transports: on Linux and macOS agent traffic between the MCP helper and
+  the service rides a Unix socket (`latch.sock` in the data dir, socket
+  owner-only, directory owner-only), which websites cannot reach. On Windows
+  the helper uses the loopback TCP endpoint below, sending its per-call agent
+  token on every request because Windows has no Unix socket there. The TCP
+  endpoint on 127.0.0.1:8443 remains for local tooling and is hardened: a
+  valid agent token is required on every route (constant-time compare), any
+  Origin header is rejected, Host must be 127.0.0.1 or localhost on the
+  bound port, no CORS headers are ever sent, and failed token attempts are
+  rate limited per source. It is still plain HTTP on loopback only. LAN
+  access and HTTPS from the mockups are not built yet. Do not expose this
+  port beyond loopback until they are.
 - Webhook alerts (Settings) POST a small JSON event to your URL on blocked
   hits and token rotations, if you enable those events. Payloads carry names
   and statuses only, scrubbed like everything else. Use an HTTPS URL if the
@@ -139,11 +142,14 @@ There is no password recovery, ever.
 
 ## Data locations
 
-- Vault and keys: `~/.local/share/latch/` (`vault.enc`, the agent socket
-  `latch.sock`, per-agent credential files under `agents/`, all owner-only).
-  The vault key itself lives in `keystore.key` there, owner-only, by design.
-  Latch does not use any system wallet.
-- Set `LATCH_HOME` to keep a separate vault (used by tests).
+- Linux: `~/.local/share/latch/` (or `$XDG_DATA_HOME/latch`).
+- macOS: `~/Library/Application Support/Latch/`.
+- Windows: `%LOCALAPPDATA%\Latch\`.
+- Any platform: `LATCH_HOME` overrides the data dir (used by tests). The
+  vault and keys live there: `vault.enc`, the agent socket `latch.sock` on
+  Linux and macOS, per-agent credential files under `agents/`, all
+  owner-only on Unix. The vault key itself lives in `keystore.key` there,
+  owner-only, by design. Latch does not use any system wallet.
 
 ## Build
 

@@ -48,9 +48,18 @@ fn start_server(core: Arc<Core>, port: u16) -> Arc<AtomicBool> {
 
 fn start_unix_server(core: Arc<Core>) -> Arc<AtomicBool> {
     let flag = Arc::new(AtomicBool::new(false));
-    let f = flag.clone();
-    let path = core::socket_path(core.dir());
-    std::thread::spawn(move || server::run_unix(core, path, f));
+    #[cfg(unix)]
+    {
+        let f = flag.clone();
+        let path = core::socket_path(core.dir());
+        std::thread::spawn(move || server::run_unix(core, path, f));
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows agents reach the hardened loopback TCP endpoint with their
+        // per-call token; there is no Unix socket listener there.
+        let _ = core;
+    }
     flag
 }
 

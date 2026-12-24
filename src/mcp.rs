@@ -1,4 +1,8 @@
-use crate::core::{credential_path, data_dir, scrub_secret_forms, socket_path};
+use crate::core::{credential_path, data_dir, scrub_secret_forms};
+#[cfg(unix)]
+use crate::core::socket_path;
+#[cfg(windows)]
+use crate::core::read_port;
 use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
 use std::time::Duration;
@@ -35,6 +39,26 @@ fn default_env_var(secret_name: &str) -> String {
 
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const COMMAND_TIMEOUT_SECS: u64 = 30;
+
+fn child_path() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        format!("{root}\\System32;{root};{root}\\System32\\WindowsPowerShell\\v1.0")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".to_string()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        "/usr/local/bin:/usr/bin:/bin".to_string()
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        String::new()
+    }
+}
 
 fn url_encode_component(s: &str) -> String {
     let mut out = String::new();
@@ -77,7 +101,10 @@ struct McpClient {
     // re-read on every call so a token rotation in Latch takes effect in this
     // already-running session without restarting the agent client
     credential_path: std::path::PathBuf,
+    #[cfg(unix)]
     socket_path: std::path::PathBuf,
+    #[cfg(windows)]
+    port: u16,
 }
 
 impl McpClient {
@@ -89,21 +116,45 @@ impl McpClient {
 
     fn call(&self, path: &str) -> Result<String, String> {
         let token = self.token()?;
-        // agent traffic rides the private Unix socket in the data dir, never
-        // the TCP port a website could reach
-        let mut stream = std::os::unix::net::UnixStream::connect(&self.socket_path).map_err(|e| {
-            format!("cannot reach latch socket {} ({e})", self.socket_path.display())
-        })?;
-        let request = format!(
-            "GET /v1/secrets{path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
-        );
-        stream
-            .write_all(request.as_bytes())
-            .map_err(|e| format!("write to latch socket failed: {e}"))?;
-        let mut raw = String::new();
-        stream
-            .read_to_string(&mut raw)
-            .map_err(|e| format!("read from latch socket failed: {e}"))?;
+        #[cfg(unix)]
+        let raw = {
+            // agent traffic rides the private Unix socket in the data dir, never
+            // the TCP port a website could reach
+            let mut stream = std::os::unix::net::UnixStream::connect(&self.socket_path).map_err(|e| {
+                format!("cannot reach latch socket {} ({e})", self.socket_path.display())
+            })?;
+            let request = format!(
+                "GET /v1/secrets{path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            );
+            stream
+                .write_all(request.as_bytes())
+                .map_err(|e| format!("write to latch socket failed: {e}"))?;
+            let mut raw = String::new();
+            stream
+                .read_to_string(&mut raw)
+                .map_err(|e| format!("read from latch socket failed: {e}"))?;
+            raw
+        };
+        #[cfg(windows)]
+        let raw = {
+            // Windows has no Unix socket in std: use the hardened loopback TCP
+            // endpoint, which demands this agent's token on every request
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", self.port)).map_err(|e| {
+                format!("cannot reach latch endpoint 127.0.0.1:{} ({e})", self.port)
+            })?;
+            let request = format!(
+                "GET /v1/secrets{path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",
+                self.port
+            );
+            stream
+                .write_all(request.as_bytes())
+                .map_err(|e| format!("write to latch endpoint failed: {e}"))?;
+            let mut raw = String::new();
+            stream
+                .read_to_string(&mut raw)
+                .map_err(|e| format!("read from latch endpoint failed: {e}"))?;
+            raw
+        };
         let mut parts = raw.splitn(2, "\r\n\r\n");
         let head = parts.next().unwrap_or("");
         let body = parts.next().unwrap_or("").to_string();
@@ -203,7 +254,7 @@ impl McpClient {
         let mut child = match std::process::Command::new(&command[0])
             .args(&command[1..])
             .env_clear()
-            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .env("PATH", child_path())
             .env(&env_var, &secret)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -290,7 +341,13 @@ pub fn run_stdio(agent: String) -> i32 {
         eprintln!("latch-mcp: no credential for agent '{agent}' at {}. Connect the agent in Latch first.", cred_path.display());
         return 1;
     }
-    let client = McpClient { credential_path: cred_path, socket_path: socket_path(&dir) };
+    let client = McpClient {
+        credential_path: cred_path,
+        #[cfg(unix)]
+        socket_path: socket_path(&dir),
+        #[cfg(windows)]
+        port: read_port(&dir),
+    };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
