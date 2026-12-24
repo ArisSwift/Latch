@@ -7,8 +7,9 @@ live in `Designs/mockups/`.
 
 ## First setup
 
-1. Latch starts at login (systemd user service) and sits in the tray. Click its
-   tray icon, or run `latch`, to open the window.
+1. Latch starts at login (systemd user service on Linux, per-user Run key
+   on Windows, LaunchAgent on macOS) and sits in the tray. Click its tray
+   icon, or run `latch`, to open the window.
 2. First open asks you to create a master password (8+ characters). This is the
    vault password. Pick a real one you will remember, there is no recovery.
 3. Create an agent on the Agents screen first (name it, tick whichever secrets
@@ -53,8 +54,9 @@ behind, run Connect again for an agent after restoring onto a new machine.
 - `latch mcp --agent NAME` is the MCP server agents talk to over stdio. You
   normally never run this by hand, your client config launches it.
 - `latch install` / `latch uninstall` add or remove the start-at-login
-  service (systemd user unit `latch.service`, autostart desktop entry as a
-  fallback when systemd refuses).
+  service: systemd user unit `latch.service` on Linux (autostart desktop
+  entry as a fallback when systemd refuses), the per-user `Run` registry key
+  on Windows, and a `com.latch.app` LaunchAgent plist on macOS.
 
 Useful command line, for a terminal when the window is closed:
 

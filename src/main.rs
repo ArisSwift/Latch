@@ -1,3 +1,4 @@
+mod autostart;
 mod core;
 mod mcp;
 #[cfg(feature = "wry-shell")]
@@ -18,7 +19,6 @@ mod tray_windows;
 
 use core::Core;
 use serde_json::Value;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -29,7 +29,6 @@ const SETTINGS_HTML: &str = include_str!("../web/settings.html");
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_CSS: &str = include_str!("../web/app.css");
 const APP_JS: &str = include_str!("../web/app.js");
-const LATCH_ICON: &[u8] = include_bytes!("../assets/latch.png");
 
 static BACKGROUND: AtomicBool = AtomicBool::new(false);
 
@@ -501,87 +500,6 @@ fn cli_status(core: &Core) -> i32 {
     0
 }
 
-fn systemd_unit_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".config/systemd/user/latch.service")
-}
-
-fn run_systemctl(args: &[&str]) -> bool {
-    match std::process::Command::new("systemctl").args(args).status() {
-        Ok(st) => st.success(),
-        Err(_) => false,
-    }
-}
-
-fn install_autostart() -> i32 {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("latch"));
-    let exe_s = exe.to_string_lossy().to_string();
-    // desktop entry and themed icon, so the tray entry and launcher show
-    // Latch properly instead of an anonymous pixmap the shell may hide
-    {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let apps_dir = PathBuf::from(&home).join(".local/share/applications");
-        let _ = std::fs::create_dir_all(&apps_dir);
-        let desktop = format!(
-            "[Desktop Entry]\nType=Application\nName=Latch\nGenericName=Secret vault\nComment=Personal secret vault for apps and agents\nExec={exe_s} --background\nIcon=latch\nTerminal=false\nCategories=Utility;Security;\n"
-        );
-        let _ = std::fs::write(apps_dir.join("latch.desktop"), desktop);
-        for size in ["256x256", "48x48"] {
-            let icon_dir = PathBuf::from(&home)
-                .join(".local/share/icons/hicolor")
-                .join(size)
-                .join("apps");
-            let _ = std::fs::create_dir_all(&icon_dir);
-            let _ = std::fs::write(icon_dir.join("latch.png"), LATCH_ICON);
-        }
-        let _ = std::process::Command::new("gtk-update-icon-cache")
-            .arg("-f")
-            .arg("-t")
-            .arg(PathBuf::from(&home).join(".local/share/icons/hicolor"))
-            .status();
-    }
-    let unit_path = systemd_unit_path();
-    let unit = format!(
-        "[Unit]\nDescription=Latch personal secret vault\nAfter=default.target\n\n[Service]\nExecStart={exe_s} --background\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n"
-    );
-    if let Some(parent) = unit_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if std::fs::write(&unit_path, &unit).is_ok() && run_systemctl(&["--user", "daemon-reload"]) {
-        if run_systemctl(&["--user", "enable", "--now", "latch.service"]) {
-            println!("latch will start at login (systemd user service: latch.service)");
-            return 0;
-        }
-    }
-    // fallback: XDG autostart desktop entry, no systemd needed
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let desktop_dir = PathBuf::from(&home).join(".config/autostart");
-    let _ = std::fs::create_dir_all(&desktop_dir);
-    let desktop = format!(
-        "[Desktop Entry]\nType=Application\nName=Latch\nComment=Personal secret vault service\nExec={exe_s} --background\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
-    );
-    if std::fs::write(desktop_dir.join("latch.desktop"), desktop).is_ok() {
-        println!("latch will start at login (autostart desktop entry)");
-        0
-    } else {
-        eprintln!("latch install: could not install autostart");
-        1
-    }
-}
-
-fn uninstall_autostart() -> i32 {
-    let _ = std::process::Command::new("systemctl")
-        .args(["--user", "disable", "--now", "latch.service"])
-        .status();
-    let _ = std::fs::remove_file(systemd_unit_path());
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let _ = std::fs::remove_file(PathBuf::from(&home).join(".config/autostart/latch.desktop"));
-    let _ = run_systemctl(&["--user", "daemon-reload"]);
-    println!("latch autostart removed");
-    0
-}
-
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let first = args.first().cloned().unwrap_or_default();
@@ -590,8 +508,8 @@ fn main() {
             let agent = arg_value(&args, "--agent").unwrap_or_else(|| "ethel".to_string());
             std::process::exit(mcp::run_stdio(agent));
         }
-        "install" => std::process::exit(install_autostart()),
-        "uninstall" => std::process::exit(uninstall_autostart()),
+        "install" => std::process::exit(autostart::install()),
+        "uninstall" => std::process::exit(autostart::uninstall()),
         _ => {}
     }
 
