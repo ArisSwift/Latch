@@ -10,14 +10,13 @@ from live in `Designs/mockups/`.
 For a step-by-step install and MCP setup checklist written for both people
 and AI coding agents, read [INSTALL.md](INSTALL.md).
 
-Release binaries are provided for Linux, Windows and macOS. Put the `latch`
-binary on your `PATH`, run `latch install`, then open Latch and follow the
-first setup below. The build-from-source steps are at the bottom of this
-file.
+Release binaries are provided for Linux and Windows. Put the `latch` binary
+on your `PATH`, run `latch install`, then open Latch and follow the first
+setup below. The build-from-source steps are at the bottom of this file.
 
 To publish a release, push a version tag such as `v0.1.0`. CI builds the
-Linux, Windows and macOS binaries and attaches them to the GitHub Release for
-that tag.
+Linux and Windows binaries and attaches them to the GitHub Release for that
+tag.
 
 ## First setup
 
@@ -174,7 +173,7 @@ There is no password recovery, ever.
 
 ## Build
 
-Release binaries are built for Linux, Windows and macOS. To build from source:
+Release binaries are built for Linux and Windows. To build from source:
 
 ```sh
 CARGO_NET_OFFLINE=false cargo build --release

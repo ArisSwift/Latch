@@ -31,10 +31,11 @@ connection works.
 
 ### From a release archive
 
-Download the release archive for the OS and CPU architecture, then put the
-binary somewhere stable on `PATH`.
+Release binaries are published for Linux and Windows. Download the one for
+the OS and CPU architecture, then put the binary somewhere stable on `PATH`.
+macOS builds from source.
 
-Linux and macOS:
+Linux:
 
 ```sh
 mkdir -p ~/.local/bin

@@ -29,8 +29,6 @@ jobs:
             asset_os: linux
           - os: windows-latest
             asset_os: windows
-          - os: macos-latest
-            asset_os: macos
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
