@@ -106,11 +106,6 @@ pub(crate) fn run_gui(
         .with_ipc_handler(move |req: Request<String>| {
             let _ = ipc_proxy.send_event(UserEvent::Ipc(req.body().clone()));
         })
-        .with_initialization_script(
-            "window.webkit=window.webkit||{};\
-             window.webkit.messageHandlers=window.webkit.messageHandlers||{};\
-             window.webkit.messageHandlers.latch={postMessage:function(m){window.ipc.postMessage(m);}};",
-        )
         .with_url(initial);
 
     #[cfg(any(

@@ -43,13 +43,12 @@
       var id = ++counter;
       pending[id] = { resolve: resolve, reject: reject };
       try {
-        var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.latch;
-        if (!handler || typeof handler.postMessage !== 'function') {
+        if (!window.ipc || typeof window.ipc.postMessage !== 'function') {
           delete pending[id];
           reject({ error: 'bridge unavailable' });
           return;
         }
-        handler.postMessage(JSON.stringify({ id: id, action: action, payload: payload || {} }));
+        window.ipc.postMessage(JSON.stringify({ id: id, action: action, payload: payload || {} }));
       } catch (e) {
         delete pending[id];
         reject({ error: e && e.message ? String(e.message) : 'bridge unavailable' });
