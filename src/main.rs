@@ -1,13 +1,9 @@
 mod autostart;
 mod core;
 mod mcp;
-#[cfg(feature = "wry-shell")]
 mod notify;
 mod server;
 mod shell;
-#[cfg(not(feature = "wry-shell"))]
-mod shell_gtk;
-#[cfg(feature = "wry-shell")]
 mod shell_wry;
 mod tray;
 #[cfg(target_os = "linux")]
