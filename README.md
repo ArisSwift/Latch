@@ -1,9 +1,19 @@
 # Latch
 
-Aris's personal secret vault. It stores API keys and tokens for his apps and for
-his AI agents (Ethel first), and serves them locally. Built with Rust, GTK4 and
-WebKitGTK6, in the same style as ArisOS. The design mockups it was ported from
-live in `Designs/mockups/`.
+Latch is a local secret vault for apps and AI agents. It stores API keys and
+tokens and serves them locally over an owner-only channel. It is built with
+Rust, tao and wry over the system webview. The design mockups it was ported
+from live in `Designs/mockups/`.
+
+## Install
+
+For a step-by-step install and MCP setup checklist written for both people
+and AI coding agents, read [INSTALL.md](INSTALL.md).
+
+Release binaries are provided for Linux, Windows and macOS. Put the `latch`
+binary on your `PATH`, run `latch install`, then open Latch and follow the
+first setup below. The build-from-source steps are at the bottom of this
+file.
 
 ## First setup
 
@@ -16,10 +26,10 @@ live in `Designs/mockups/`.
    it may read now, or leave them all unticked and allow keys later).
 4. Add your secrets on the Secrets screen whenever you are ready, and allow
    them to the agent from its Edit button. Then use the agent's Connect button
-   and pick your client (OpenCode or Claude). Latch writes the client config
-   for you and stores the agent token in a private file only the built-in
-   helper program reads. The token never sits in the client config and never
-   passes through chat.
+   and pick your client (OpenCode, Claude, or another MCP client). Latch
+   writes the client config for you and stores the agent token in a private
+   file only the built-in helper program reads. The token never sits in the
+   client config and never passes through chat.
 5. Restart your agent client session so it picks up the new MCP server. The
    agent then has exactly two tools: `list_secrets` (names only) and
    `run_with_secret`, which runs a command with the key injected into its
@@ -61,10 +71,15 @@ behind, run Connect again for an agent after restoring onto a new machine.
 Useful command line, for a terminal when the window is closed:
 
 - `latch status`
-- `latch agent create NAME --secrets KEY1,KEY2`
+- `latch secret list` (names, masks and hit counts only)
+- `latch secret set NAME` with the value in `LATCH_SECRET_VALUE` and optional `LATCH_SECRET_GROUP`
+- `latch secret allow NAME --agent AGENT --cmd "curl https://api.example.com/*"` (optional `--host`)
+- `latch secret rules NAME --agent AGENT`
+- `latch agent create NAME --secrets KEY1,KEY2 [--role TEXT]`
 - `latch agent pause|resume|rotate NAME`
-- `latch secret set NAME` with the value in `LATCH_SECRET_VALUE`
-- `latch connect --agent NAME --client OpenCode`
+- `latch connect --agent NAME --client OpenCode|Claude`
+- `latch agent token NAME` (prints a token, keep it private)
+- `latch init` and `latch unlock` read the master password from `LATCH_PASSWORD`; run them yourself in a private terminal
 
 ## Locking, honestly
 
@@ -155,11 +170,23 @@ There is no password recovery, ever.
 
 ## Build
 
+Release binaries are built for Linux, Windows and macOS. To build from source:
+
 ```sh
-cargo build --release
+CARGO_NET_OFFLINE=false cargo build --release
+mkdir -p ~/.local/bin
 cp target/release/latch ~/.local/bin/latch
 latch install
 ```
 
-Needs GTK4 and WebKitGTK 6 development libraries at build time
-(`gtk4`, `webkitgtk-6.0` via pkg-config).
+`.cargo/config.toml` defaults Cargo to offline mode for local development, so
+set `CARGO_NET_OFFLINE=false` for a first build on a fresh machine. Windows
+builds to `target\release\latch.exe` and needs the MSVC toolchain plus the
+WebView2 runtime; macOS needs the Xcode command line tools.
+
+On Linux it needs WebKitGTK 4.1 and GTK 3 development libraries at build time
+(`webkit2gtk-4.1`, `gtk+-3.0`, `libsoup-3.0`, `javascriptcoregtk-4.1` via
+pkg-config; on Debian/Ubuntu the packages are `libwebkit2gtk-4.1-dev`,
+`libgtk-3-dev`, `libsoup-3.0-dev`, `libjavascriptcoregtk-4.1-dev`,
+`libxdo-dev`, `libssl-dev` and `librsvg2-dev`). See [INSTALL.md](INSTALL.md)
+for the full setup guide and troubleshooting.
