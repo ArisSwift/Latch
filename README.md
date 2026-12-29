@@ -15,6 +15,10 @@ binary on your `PATH`, run `latch install`, then open Latch and follow the
 first setup below. The build-from-source steps are at the bottom of this
 file.
 
+To publish a release, push a version tag such as `v0.1.0`. CI builds the
+Linux, Windows and macOS binaries and attaches them to the GitHub Release for
+that tag.
+
 ## First setup
 
 1. Latch starts at login (systemd user service on Linux, per-user Run key
@@ -190,3 +194,9 @@ pkg-config; on Debian/Ubuntu the packages are `libwebkit2gtk-4.1-dev`,
 `libgtk-3-dev`, `libsoup-3.0-dev`, `libjavascriptcoregtk-4.1-dev`,
 `libxdo-dev`, `libssl-dev` and `librsvg2-dev`). See [INSTALL.md](INSTALL.md)
 for the full setup guide and troubleshooting.
+
+## License
+
+Latch is source-available for personal, non-commercial use. You may not sell or
+redistribute the Software or its binaries, and sharing is limited to linking
+to the official GitHub repository. Read [LICENSE](LICENSE) for the full terms.

@@ -3,7 +3,7 @@ name = "latch"
 version = "0.1.0"
 edition = "2021"
 description = "Latch - personal secret vault for apps and AI agents"
-license = "Apache-2.0"
+license-file = "LICENSE"
 
 [dependencies]
 tao = "0.37"

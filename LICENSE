@@ -1,0 +1,42 @@
+# Latch Non-Commercial License 1.0
+
+Copyright (c) 2026 Aris. All rights reserved.
+
+This license applies to Latch and its source code, binaries, assets, and
+documentation (the "Software"). By using, copying, or modifying the Software,
+you agree to these terms. If you do not agree, do not use the Software.
+
+## 1. Allowed personal use
+
+You may run and use the Software for your own personal, non-commercial
+purposes. You may inspect and modify the source code for those purposes.
+
+## 2. Sharing only by link
+
+You may share Latch only by linking to the official Latch GitHub repository
+published by the copyright holder. You may not distribute, publish, upload,
+mirror, lend, or otherwise make the Software, any modified version, or any
+compiled binary available to anyone else. Do not send someone the executable
+or a copy of the source outside that repository.
+
+## 3. No selling or profiting
+
+You may not sell, resell, rent, license, sublicense, or otherwise profit from
+the Software or any modified version. You may not include the Software or any
+binary in a product, paid service, or paid distribution, and you may not use
+it to provide a service for a fee, without prior written permission from the
+copyright holder.
+
+## 4. No other rights
+
+All rights not expressly granted in this license are reserved by the copyright
+holder. This license ends automatically if you violate any of its terms.
+
+## 5. No warranty
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
